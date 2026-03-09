@@ -21,6 +21,7 @@
 #include "backend/sdm/SnapAllocHandle.h"
 #include "backend/sdm/sdm_error.h"
 #include "compositor/LayerData.h"
+#include "compositor/LayerToPlaneJoiningPlan.h"
 #include "hwc/HwcDisplay.h"
 #include "utils/log.h"
 
@@ -41,6 +42,23 @@ enum class SDMLayerComposition : int32_t {
   kSolidColor = 3,
   kCursor = 4
 };
+
+CompositionType SdmCompositionTypeToDrmHwc(int32_t sdm_composition_type) {
+  switch (sdm_composition_type) {
+    case static_cast<int32_t>(SDMLayerComposition::kInvalid):
+      return CompositionType::kInvalid;
+    case static_cast<int32_t>(SDMLayerComposition::kClient):
+      return CompositionType::kClient;
+    case static_cast<int32_t>(SDMLayerComposition::kDevice):
+      return CompositionType::kDevice;
+    case static_cast<int32_t>(SDMLayerComposition::kSolidColor):
+      return CompositionType::kSolidColor;
+    case static_cast<int32_t>(SDMLayerComposition::kCursor):
+      return CompositionType::kCursor;
+  }
+  ALOGE("Invalid composition type: %d", sdm_composition_type);
+  return CompositionType::kInvalid;
+}
 }  // namespace
 
 SdmCompositionPlanner::SdmCompositionPlanner(
@@ -56,10 +74,19 @@ auto SdmCompositionPlanner::ValidateDisplay(const ICompositorDisplay* display)
   // Create/destroy new/old layers and update the layer properties for each
   // layer.
   UpdateLayerMapping(*display);
-  // Plumb each layer's properties into the corresponding SDM layers.
+
+  // Plumb each layer's properties into the corresponding SDM layers. Initialize
+  // the composition_type_map with the composition type initially requested from
+  // the client.
+  CompositionPlanner::CompositionTypeMap composition_type_map;
   for (const auto* layer : display->GetOrderLayersByZPos()) {
     UpdateLayer(layer);
+    composition_type_map[layer] = layer->GetSfType();
   }
+
+  // Notify SDM that layers have been updated, so internal bookkeeping can be
+  // updated.
+  draw_cycle_intf_->LayerStackUpdated(sdm_display_id_);
 
   // TODO: validate_only is hardcoded right now. Handle validateOrPresent case.
   const bool validate_only = true;
@@ -77,17 +104,104 @@ auto SdmCompositionPlanner::ValidateDisplay(const ICompositorDisplay* display)
                                                          &out_num_types,
                                                          &out_num_requests,
                                                          &out_needs_commit);
-  ALOGE_IF(display_error != sdm::kErrorNone, "CommitOrPrepare failed: %s",
-           ErrorToString(display_error).c_str());
+  ALOGE_IF(display_error != sdm::kErrorNone &&
+               display_error != sdm::kErrorNeedsCommit,
+           "CommitOrPrepare failed: %s", ErrorToString(display_error).c_str());
 
   display_error = draw_cycle_intf_->AcceptDisplayChanges(sdm_display_id_);
   ALOGE_IF(display_error != sdm::kErrorNone, "AcceptDisplayChanges failed: %s",
            ErrorToString(display_error).c_str());
 
-  // TODO: Read the composition types back from SDM. Right now assuming all is
-  // GPU.
-  return GetFlattenedComposition(display->GetOrderLayersByZPos(),
-                                 FlattenReason::kNone);
+  // Read back the changed composition types from SDM.
+  // Initialize the size of the vectors to the number of layers, which is the
+  // max possible number of changes.
+  uint32_t num_elements = 0;
+  std::vector<SDMLayerId> changed_layers(layer_mappings_.size());
+  std::vector<int32_t> changed_composition_types(layer_mappings_.size());
+  display_error = draw_cycle_intf_
+                      ->GetChangedCompositionTypes(sdm_display_id_,
+                                                   &num_elements,
+                                                   &changed_layers.front(),
+                                                   &changed_composition_types
+                                                        .front());
+
+  if (num_elements > layer_mappings_.size()) {
+    ALOGE(
+        "GetChangedCompositionTypes out_num_elements is larger than the "
+        "number of layers.");
+    num_elements = layer_mappings_.size();
+  }
+  // Iterate through the changed_layers and update the CompositionTypeMap with
+  // the corresponding changed_composition_type.
+  for (int i = 0; i < num_elements; i++) {
+    auto hwc_layer = GetHwcLayer(changed_layers[i]);
+    if (hwc_layer == nullptr) {
+      ALOGE("couldn't find hwc layer id for sdm layer id: %d",
+            static_cast<int>(changed_layers[i]));
+      continue;
+    }
+    if (composition_type_map.count(hwc_layer) == 0) {
+      ALOGE("HwcLayer was not in the CompositionTypeMap.");
+      continue;
+    }
+    composition_type_map[hwc_layer] = SdmCompositionTypeToDrmHwc(
+        changed_composition_types[i]);
+  }
+
+  // LayerToPlaneJoiningPlan.plane is always set to nullptr. This is fine
+  // because drm resource tracking is done in the SDM library, and
+  // drm_hwcomposer only uses the plane in the drm-based composition planner and
+  // commit sink. If we need to make drm commits affecting these planes in
+  // shared drm_hwcomposer code, then we will need to figure out how to track
+  // the drm resources here.
+  auto composition_plan = std::make_shared<LayerToPlaneJoiningPlan>();
+  bool has_client = false;
+  for (const auto [layer, composition_type] : composition_type_map) {
+    switch (composition_type) {
+      // Represent Device and Cursor composition in the plan.
+      case CompositionType::kDevice:
+      case CompositionType::kCursor:
+        composition_plan->plan.emplace_back(
+            LayerToPlaneJoiningPlan::LayerToPlaneJoining{
+                .layer = layer->GetLayerData(),
+                .plane = nullptr,
+                .z_pos = static_cast<int>(layer->GetZOrder()),
+            });
+        break;
+        // Client layer will be appended to the plan.
+      case CompositionType::kClient:
+        has_client = true;
+        break;
+      case CompositionType::kSolidColor:
+        // Solid color is not represented in the plan.
+        break;
+      case CompositionType::kInvalid:
+        ALOGE("Invalid composition type.");
+        break;
+      case CompositionType::kDeviceOccluded:
+        ALOGE("LayerCaching not yet supported, but got kDeviceOccluded.");
+        break;
+    }
+  }
+  // Add another LayertoPlaneJoiningPlan representing the client target buffer.
+  if (has_client) {
+    const HwcLayer* layer = &display->GetClientLayer();
+    composition_plan->plan.emplace_back(
+        LayerToPlaneJoiningPlan::LayerToPlaneJoining{
+            .layer = layer->GetLayerData(),
+            .plane = nullptr,
+            .z_pos = static_cast<int>(layer->GetZOrder()),
+        });
+    composition_plan->client_z_order = composition_plan->plan.size() - 1;
+  }
+
+  // TODO: Plumb the validation and flattening stats.
+  return ValidatedComposition{
+      .composition_types = composition_type_map,
+      .composition_plan = composition_plan,
+      .flatten_reason = FlattenReason::kNone,
+      .cursor_plane_validated = std::nullopt,
+  };
 }
 
 void SdmCompositionPlanner::UpdateLayerMapping(
@@ -135,12 +249,6 @@ void SdmCompositionPlanner::UpdateLayerMapping(
       it = layer_mappings_.erase(it);
       layers_updated = true;
     }
-  }
-
-  // After layers have been added or removed, call this to ensure that internal
-  // layer bookkeeping is updated.
-  if (layers_updated) {
-    draw_cycle_intf_->LayerStackUpdated(sdm_display_id_);
   }
 }
 
@@ -293,9 +401,26 @@ void SdmCompositionPlanner::UpdateZOrder(SDMLayerId sdm_layer_id,
 
 void SdmCompositionPlanner::UpdateCompositionType(
     SDMLayerId sdm_layer_id, CompositionType composition_type) {
-  // TODO: Translate to sdm composition type and handle more than just client
-  // composition.
+  // Translate to sdm composition type.
   SDMLayerComposition sdm_composition_type = SDMLayerComposition::kClient;
+  switch (composition_type) {
+    case CompositionType::kClient:
+      sdm_composition_type = SDMLayerComposition::kClient;
+      break;
+    case CompositionType::kDevice:
+    case CompositionType::kDeviceOccluded:
+      sdm_composition_type = SDMLayerComposition::kDevice;
+      break;
+    case CompositionType::kSolidColor:
+      sdm_composition_type = SDMLayerComposition::kSolidColor;
+      break;
+    case CompositionType::kCursor:
+      sdm_composition_type = SDMLayerComposition::kCursor;
+      break;
+    case CompositionType::kInvalid:
+      sdm_composition_type = SDMLayerComposition::kInvalid;
+      break;
+  }
   auto display_error = layer_intf_
                            ->SetLayerCompositionType(sdm_display_id_,
                                                      sdm_layer_id,
@@ -305,4 +430,14 @@ void SdmCompositionPlanner::UpdateCompositionType(
            "SetLayerCompositionType failed: %s",
            ErrorToString(display_error).c_str());
 }
+
+const HwcLayer* SdmCompositionPlanner::GetHwcLayer(SDMLayerId layer_id) const {
+  for (const auto& [hwc_layer, sdm_layer_id] : layer_mappings_) {
+    if (sdm_layer_id == layer_id) {
+      return hwc_layer;
+    }
+  }
+  return nullptr;
+}
+
 }  // namespace android::drm_hwcomposer

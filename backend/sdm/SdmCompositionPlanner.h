@@ -64,6 +64,8 @@ class SdmCompositionPlanner : public CompositionPlanner {
   void UpdateCompositionType(SDMLayerId sdm_layer_id,
                              CompositionType composition_type);
 
+  const HwcLayer* GetHwcLayer(SDMLayerId sdm_layer_id) const;
+
   uint64_t sdm_display_id_;
   std::map<const HwcLayer*, SDMLayerId> layer_mappings_;
 
