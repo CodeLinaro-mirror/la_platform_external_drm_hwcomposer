@@ -44,6 +44,7 @@
 #include "drm/DrmCrtc.h"
 #include "drm/DrmDevice.h"
 #include "drm/DrmEncoder.h"
+#include "drm/DrmFbImporter.h"
 #include "drm/DrmPlane.h"
 #include "drm/ResourceManager.h"
 #include "hwc/HwcDisplay.h"
@@ -221,6 +222,18 @@ class StubSideBandCompositorCallbacks
     ALOGI("*STUB* StubSideBandCompositorCallbacks::GetDemuraFilePaths");
     return 0;
   }
+};
+
+// SDM imports the framebuffers. There currently isn't a need to access the
+// framebuffers directly in the backend or the rest of drmhwc, so simply stub
+// out the importer.
+class StubFbImporter : public DrmFbImporter {
+ public:
+  auto GetOrCreateFbId(BufferInfo* bo)
+      -> std::shared_ptr<DrmFbIdHandle> override {
+    return nullptr;
+  }
+  ~StubFbImporter() override = default;
 };
 
 // Find an unused primary plane that's compatible with the crtc and bind it to
@@ -404,9 +417,13 @@ std::unique_ptr<DrmDisplayPipeline> SdmBackend::CreatePipeline(
     return nullptr;
   }
 
+  // Use the same StubFbImporter for all pipelines.
+  static StubFbImporter fb_importer;
+
   // Initialize the DrmDisplayPipeline and bind drm resources to the pipeline.
   auto pipe = std::make_unique<DrmDisplayPipeline>();
   pipe->device = &connector.GetDev();
+  pipe->importer = &fb_importer;
   pipe->connector = connector.BindPipeline(pipe.get());
   pipe->crtc = crtc->BindPipeline(pipe.get());
   if (pipe->connector == nullptr || pipe->crtc == nullptr) {
