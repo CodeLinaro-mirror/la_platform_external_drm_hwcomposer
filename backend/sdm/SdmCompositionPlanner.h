@@ -41,15 +41,14 @@ class SdmCompositionPlanner : public CompositionPlanner {
                         sdm::SDMDisplayLayerBuilderIntf* layer_intf,
                         sdm::SDMDisplayDrawCycleIntf* draw_cycle_intf);
 
-  auto ValidateDisplay(const HwcDisplay* display)
+  auto ValidateDisplay(const ICompositorDisplay* display)
       -> ValidatedComposition override;
 
  private:
-  using ILayerId = int64_t;
   using SDMLayerId = int64_t;
 
-  void UpdateLayerMapping(const HwcDisplay& display);
-  void UpdateLayer(ILayerId hwc_layer_id, const HwcLayer& layer);
+  void UpdateLayerMapping(const ICompositorDisplay& display);
+  void UpdateLayer(const HwcLayer* hwc_layer);
 
   void UpdateLayerBuffer(SDMLayerId sdm_layer_id, const LayerData& layer_data);
   void UpdateLayerBlendMode(SDMLayerId sdm_layer_id,
@@ -66,7 +65,7 @@ class SdmCompositionPlanner : public CompositionPlanner {
                              CompositionType composition_type);
 
   uint64_t sdm_display_id_;
-  std::map<ILayerId, SDMLayerId> layer_mappings_;
+  std::map<const HwcLayer*, SDMLayerId> layer_mappings_;
 
   sdm::SDMDisplayLayerBuilderIntf* layer_intf_;
   sdm::SDMDisplayDrawCycleIntf* draw_cycle_intf_;

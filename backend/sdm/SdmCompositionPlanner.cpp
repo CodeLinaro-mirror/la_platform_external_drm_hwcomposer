@@ -51,14 +51,14 @@ SdmCompositionPlanner::SdmCompositionPlanner(
       draw_cycle_intf_(draw_cycle_intf) {
 }
 
-auto SdmCompositionPlanner::ValidateDisplay(const HwcDisplay* display)
+auto SdmCompositionPlanner::ValidateDisplay(const ICompositorDisplay* display)
     -> ValidatedComposition {
   // Create/destroy new/old layers and update the layer properties for each
   // layer.
   UpdateLayerMapping(*display);
   // Plumb each layer's properties into the corresponding SDM layers.
-  for (const auto& [hwc_layer_id, layer] : display->layers()) {
-    UpdateLayer(hwc_layer_id, layer);
+  for (const auto* layer : display->GetOrderLayersByZPos()) {
+    UpdateLayer(layer);
   }
 
   // TODO: validate_only is hardcoded right now. Handle validateOrPresent case.
@@ -90,13 +90,15 @@ auto SdmCompositionPlanner::ValidateDisplay(const HwcDisplay* display)
                                  FlattenReason::kNone);
 }
 
-void SdmCompositionPlanner::UpdateLayerMapping(const HwcDisplay& display) {
-  const std::map<ILayerId, HwcLayer>& hwc_layers = display.layers();
+void SdmCompositionPlanner::UpdateLayerMapping(
+    const ICompositorDisplay& display) {
+  const std::vector<const HwcLayer*> hwc_layers = display
+                                                      .GetOrderLayersByZPos();
   bool layers_updated = false;
 
   // Create new SDM layers if needed.
-  for (const auto& [hwc_layer_id, layer] : hwc_layers) {
-    if (layer_mappings_.count(hwc_layer_id) > 0) {
+  for (const auto* layer : hwc_layers) {
+    if (layer_mappings_.count(layer) > 0) {
       continue;
     }
     SDMLayerId new_sdm_layer_id = 0;
@@ -107,7 +109,7 @@ void SdmCompositionPlanner::UpdateLayerMapping(const HwcDisplay& display) {
       continue;
     }
     layers_updated = true;
-    layer_mappings_[hwc_layer_id] = new_sdm_layer_id;
+    layer_mappings_[layer] = new_sdm_layer_id;
   }
 
   // New layers have been added, and stale layers have not yet been destroyed.
@@ -120,7 +122,8 @@ void SdmCompositionPlanner::UpdateLayerMapping(const HwcDisplay& display) {
     // Iterate through the HwcLayer->SdmLayer mapping and delete SDM layers if
     // needed.
     for (auto it = layer_mappings_.begin(); it != layer_mappings_.end();) {
-      if (hwc_layers.count(it->first) > 0) {
+      if (std::find(hwc_layers.begin(), hwc_layers.end(), it->first) !=
+          hwc_layers.end()) {
         ++it;
         continue;
       }
@@ -141,14 +144,13 @@ void SdmCompositionPlanner::UpdateLayerMapping(const HwcDisplay& display) {
   }
 }
 
-void SdmCompositionPlanner::UpdateLayer(ILayerId hwc_layer_id,
-                                        const HwcLayer& layer) {
-  if (layer_mappings_.count(hwc_layer_id) == 0) {
-    ALOGE("couldn't find sdm layer for hwc layer id: %d", (int)hwc_layer_id);
+void SdmCompositionPlanner::UpdateLayer(const HwcLayer* hwc_layer) {
+  if (layer_mappings_.count(hwc_layer) == 0) {
+    ALOGE("couldn't find sdm layer for hwc layer");
     return;
   }
-  int64_t sdm_layer_id = layer_mappings_[hwc_layer_id];
-  const LayerData& layer_data = layer.GetLayerData();
+  int64_t sdm_layer_id = layer_mappings_[hwc_layer];
+  const LayerData& layer_data = hwc_layer->GetLayerData();
 
   // Update all relevant layer properties.
   UpdateLayerBuffer(sdm_layer_id, layer_data);
@@ -157,8 +159,8 @@ void SdmCompositionPlanner::UpdateLayer(ILayerId hwc_layer_id,
   UpdateLayerAlpha(sdm_layer_id, layer_data);
   UpdateLayerSourceCrop(sdm_layer_id, layer_data);
   UpdateLayerTransform(sdm_layer_id, layer_data);
-  UpdateZOrder(sdm_layer_id, layer.GetZOrder());
-  UpdateCompositionType(sdm_layer_id, layer.GetSfType());
+  UpdateZOrder(sdm_layer_id, hwc_layer->GetZOrder());
+  UpdateCompositionType(sdm_layer_id, hwc_layer->GetSfType());
 
   // TODO: damage and visible region, and others.
 }
