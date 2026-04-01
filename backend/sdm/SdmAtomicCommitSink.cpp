@@ -31,6 +31,20 @@ namespace android::drm_hwcomposer {
 
 using sdm_error::ErrorToString;
 
+namespace {
+std::optional<sdm::SDMPowerMode> ToSdmPowerMode(
+    HwcDisplay::PowerMode power_mode) {
+  switch (power_mode) {
+    case HwcDisplay::PowerMode::kOff:
+      return sdm::SDMPowerMode::POWER_MODE_OFF;
+    case HwcDisplay::PowerMode::kOn:
+      return sdm::SDMPowerMode::POWER_MODE_ON;
+    default:
+      return std::nullopt;
+  }
+}
+}  // namespace
+
 SdmAtomicCommitSink::SdmAtomicCommitSink(
     uint64_t sdm_display_id, sdm::SDMDisplayLifeCycleIntf* lifecycle_intf,
     sdm::SDMDisplayDrawCycleIntf* draw_cycle_intf)
@@ -47,17 +61,20 @@ bool SdmAtomicCommitSink::TestAtomicCommit(AtomicCommitArgs& args) {
 std::optional<AtomicCommitResult> SdmAtomicCommitSink::ExecuteAtomicCommit(
     AtomicCommitArgs& args) {
   AtomicCommitResult result = {};
-  if (args.active) {
-    auto new_power_mode = *args.active ? sdm::SDMPowerMode::POWER_MODE_ON
-                                       : sdm::SDMPowerMode::POWER_MODE_OFF;
-    auto display_error = lifecycle_intf_->SetPowerMode(sdm_display_id_,
-                                                       static_cast<int32_t>(
-                                                           new_power_mode));
-    if (display_error != sdm::kErrorNone) {
-      ALOGE("SetPowerMode failed: %s", ErrorToString(display_error).c_str());
-      return std::nullopt;
+  if (args.power_mode) {
+    auto new_power_mode = ToSdmPowerMode(*args.power_mode);
+    ALOGW_IF(!new_power_mode.has_value(), "Unsupported power_mode: %d",
+             static_cast<int>(*args.power_mode));
+    if (new_power_mode) {
+      auto display_error = lifecycle_intf_->SetPowerMode(sdm_display_id_,
+                                                         static_cast<int32_t>(
+                                                             *new_power_mode));
+      if (display_error != sdm::kErrorNone) {
+        ALOGE("SetPowerMode failed: %s", ErrorToString(display_error).c_str());
+        return std::nullopt;
+      }
+      power_mode_ = *new_power_mode;
     }
-    power_mode_ = new_power_mode;
   }
   if (args.composition) {
     if (!UpdateClientTarget(*args.composition)) {
