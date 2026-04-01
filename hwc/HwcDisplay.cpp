@@ -819,6 +819,20 @@ auto HwcDisplay::GetColorModes() -> std::vector<ColorMode> {
       modes.emplace_back(ColorMode::kDciP3);
       modes.emplace_back(ColorMode::kDisplayP3);
     }
+
+    // TODO(498675364): Disable non-P3 output types until internal panel brightness
+    // adjustment is supported
+    modes.erase(std::remove_if(modes.begin(), modes.end(),
+                               [](ColorMode m) {
+                                 switch (m) {
+                                   case ColorMode::kDciP3:
+                                   case ColorMode::kDisplayP3:
+                                     return false;
+                                   default:
+                                     return true;
+                                 }
+                               }),
+                modes.end());
   }
 
   if (modes.empty()) {
