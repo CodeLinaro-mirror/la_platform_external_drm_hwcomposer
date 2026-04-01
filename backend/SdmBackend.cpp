@@ -18,6 +18,10 @@
 
 #include "SdmBackend.h"
 
+#include <cinttypes>
+#include <deque>
+#include <list>
+#include <mutex>
 #include <string>
 
 #include <cutils/properties.h>
@@ -54,6 +58,45 @@ namespace android::drm_hwcomposer {
 
 using sdm_error::ErrorToString;
 
+// Queue up sdm client IDs from the SDM Hotplug handle. Consume client IDs from
+// the drmhwc hotplug handler.
+// TODO: Rather than a simple queue, need to map from connector ID to SDM client
+// ID. The queue implementation should be sufficient for single displays, but
+// will run into race conditions for multiple display plugged in simultaneously.
+class SdmIdMapper {
+ public:
+  void HandleHotplug(uint64_t sdm_client_id, bool connected) {
+    auto lock = std::lock_guard<std::mutex>(mutex_);
+    if (connected) {
+      ALOGI("Queueing sdm id: %" PRIu64 "", sdm_client_id);
+      sdm_ids_.push_back(sdm_client_id);
+    } else {
+      auto it = std::find(sdm_ids_.begin(), sdm_ids_.end(), sdm_client_id);
+      if (it != sdm_ids_.end()) {
+        ALOGE("Got disconnect for sdm client id %" PRIu64
+              " before it was consumed.",
+              sdm_client_id);
+        sdm_ids_.erase(it);
+      }
+    }
+  }
+
+  std::optional<uint64_t> GetNextId() {
+    auto lock = std::lock_guard<std::mutex>(mutex_);
+    if (!sdm_ids_.empty()) {
+      auto next_id = sdm_ids_.front();
+      ALOGI("Popping sdm id: %" PRIu64 "", next_id);
+      sdm_ids_.pop_front();
+      return next_id;
+    }
+    return std::nullopt;
+  }
+
+ private:
+  std::mutex mutex_;
+  std::deque<uint64_t> sdm_ids_;
+};
+
 namespace {
 
 // Overrides BufferInfoMapperMetadata::Import so that the buffer_handle_t
@@ -78,9 +121,17 @@ class SnapAllocBufferInfoGetter : public BufferInfoMapperMetadata {
 // unimplemented.
 class StubCallbackInterface : public sdm::SDMCompositorCbIntf {
  public:
+  StubCallbackInterface(SdmIdMapper* id_mapper) : id_mapper_(id_mapper) {
+  }
   void OnHotplug(uint64_t in_display, bool in_connected) override {
     ALOGI("*STUB* StubCallbackInterface::OnHotplug(%d, %d)", (int)in_display,
           in_connected);
+
+    // Only do this for external displays.
+    constexpr uint64_t kPrimaryDisplayId = 0;
+    if (in_display != kPrimaryDisplayId) {
+      id_mapper_->HandleHotplug(in_display, in_connected);
+    }
   }
 
   void OnRefresh(uint64_t in_display) override {
@@ -105,6 +156,9 @@ class StubCallbackInterface : public sdm::SDMCompositorCbIntf {
       const sdm::SDMVsyncPeriodChangeTimeline& timeline) override {
     ALOGI("*STUB* StubCallbackInterface::OnVsyncPeriodTimingChanged");
   }
+
+ private:
+  SdmIdMapper* id_mapper_;
 };
 
 // TODO: Remove this once the logspam has been addressed in SDM. These callbacks
@@ -310,6 +364,10 @@ DrmEncoder* GetEncoderForConnector(const DrmConnector& connector) {
     if (enc->GetId() == encoder_id) {
       return enc.get();
     }
+    // Skip encoder that is already bound.
+    if (enc->GetPipeline() != nullptr) {
+      continue;
+    }
     // Use the first compatible one.
     if (encoder_id == 0 && connector.SupportsEncoder(*enc)) {
       return enc.get();
@@ -326,6 +384,10 @@ DrmCrtc* GetCrtcForEncoder(DrmDevice& device, DrmEncoder& encoder) {
   for (const auto& crtc : device.GetCrtcs()) {
     if (crtc->GetId() == crtc_id) {
       return crtc.get();
+    }
+    // Skip crtc that is already bound.
+    if (crtc->GetPipeline() != nullptr) {
+      continue;
     }
     if (crtc_id == 0 && encoder.SupportsCrtc(*crtc)) {
       return crtc.get();
@@ -347,6 +409,8 @@ SdmBackend::~SdmBackend() = default;
 
 bool SdmBackend::Init() {
   ALOGI("Initializing SdmBackend");
+  id_mapper_ = std::make_unique<SdmIdMapper>();
+
   sdm::SDMInterfaceFactory* factory = sdm::GetSDMInterfaceFactory();
   if (factory == nullptr) {
     ALOGE("Failed to get SdmInterfaceFactoryV2");
@@ -389,7 +453,8 @@ bool SdmBackend::Init() {
   buffer_allocator_ = std::make_unique<sdm::HWCBufferAllocator>();
   socket_handler_ = std::make_unique<sdm::HWCSocketHandler>();
   debug_callback_ = std::make_unique<SdmDebugCallback>();
-  callback_interface_ = std::make_unique<StubCallbackInterface>();
+  callback_interface_ = std::make_unique<StubCallbackInterface>(
+      id_mapper_.get());
   sideband_callbacks_ = std::make_unique<StubSideBandCompositorCallbacks>();
 
   // Initialize the interface with snapalloc.
@@ -427,9 +492,8 @@ std::unique_ptr<DrmDisplayPipeline> SdmBackend::CreatePipeline(
     return nullptr;
   }
 
-  // TODO: Handle connected displays. As a part of this, keep track of which
-  // displays already have pipelines associated with them.
-  std::optional<SdmDisplayId> sdm_display_id = GetBuiltinDisplayId();
+  std::optional<SdmDisplayId> sdm_display_id = GetDisplayIdForConnector(
+      connector);
   if (sdm_display_id == std::nullopt) {
     ALOGE("Failed to find built-in display id.");
     return nullptr;
@@ -501,6 +565,27 @@ std::unique_ptr<AtomicCommitSink> SdmBackend::CreateAtomicCommitSink() {
 
 std::unique_ptr<BufferInfoGetter> SdmBackend::CreateBufferInfoGetter() {
   return std::make_unique<SnapAllocBufferInfoGetter>();
+}
+
+std::optional<SdmBackend::SdmDisplayId> SdmBackend::GetDisplayIdForConnector(
+    const DrmConnector& connector) {
+  if (connector.IsInternal()) {
+    return GetBuiltinDisplayId();
+  }
+
+  // Retry-loop until there is a corresponding hotplug event from SDM.
+  constexpr int kNumRetries = 5;
+  for (int retries = 0; retries < kNumRetries; ++retries) {
+    auto client_id = id_mapper_->GetNextId();
+    if (client_id) {
+      return client_id;
+    }
+    ALOGI("No client id ready yet. Sleeping for a bit.");
+    using namespace std::chrono_literals;
+    std::this_thread::sleep_for(1s);
+  }
+  ALOGE("Did not get a client id from SDM.");
+  return std::nullopt;
 }
 
 std::optional<SdmBackend::SdmDisplayId> SdmBackend::GetBuiltinDisplayId() {

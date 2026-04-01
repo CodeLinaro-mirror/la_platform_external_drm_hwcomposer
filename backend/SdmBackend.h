@@ -39,6 +39,8 @@ class SDMSideBandCompositorCbIntf;
 namespace android {
 namespace drm_hwcomposer {
 
+class SdmIdMapper;
+
 // SdmBackend interfaces with Qualcomm's SDM library to implement a
 // drm_hwcomposer Backend.
 class SdmBackend : public BackendManager::Backend {
@@ -56,6 +58,8 @@ class SdmBackend : public BackendManager::Backend {
  private:
   using SdmDisplayId = uint64_t;
 
+  std::optional<SdmDisplayId> GetDisplayIdForConnector(
+      const DrmConnector& connector);
   std::optional<SdmDisplayId> GetBuiltinDisplayId();
 
   // Interfaces used to interact with SDM. These are created by SDM and returned
@@ -74,6 +78,8 @@ class SdmBackend : public BackendManager::Backend {
   std::unique_ptr<sdm::DebugCallbackIntf> debug_callback_;
   std::unique_ptr<sdm::SDMCompositorCbIntf> callback_interface_;
   std::unique_ptr<sdm::SDMSideBandCompositorCbIntf> sideband_callbacks_;
+
+  std::unique_ptr<SdmIdMapper> id_mapper_;
 
   static SdmBackend instance;
 };
