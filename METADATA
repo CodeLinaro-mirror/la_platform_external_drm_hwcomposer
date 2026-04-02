@@ -8,12 +8,12 @@ third_party {
   license_type: NOTICE
   last_upgrade_date {
     year: 2026
-    month: 3
-    day: 26
+    month: 4
+    day: 2
   }
   identifier {
     type: "Git"
     value: "https://gitlab.freedesktop.org/drm-hwcomposer/drm-hwcomposer"
-    version: "b3afa324a24dc42db2ef61a3345eb702e0f10696"
+    version: "40c0d24d037f55e6ac847ecead96e90776e354a6"
   }
 }
