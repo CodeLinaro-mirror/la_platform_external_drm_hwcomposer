@@ -51,6 +51,8 @@ class SdmBackend : public BackendManager::Backend {
 
   bool Init() override;
 
+  std::unique_ptr<AtomicCommitSink> CreateAtomicCommitSink() override;
+
  private:
   using SdmDisplayId = uint64_t;
 

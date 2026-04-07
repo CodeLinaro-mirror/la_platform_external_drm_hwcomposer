@@ -16,7 +16,7 @@
 
 #define LOG_TAG "drmhwc"
 
-#include "backend/sdm/SdmAtomicCommitSink.h"
+#include "backend/sdm/SdmAtomicStateManager.h"
 
 #include "backend/sdm/SnapAllocHandle.h"
 #include "backend/sdm/sdm_error.h"
@@ -45,7 +45,8 @@ std::optional<sdm::SDMPowerMode> ToSdmPowerMode(
 }
 }  // namespace
 
-SdmAtomicCommitSink::SdmAtomicCommitSink(
+SdmAtomicStateManager::SdmAtomicStateManager(
+
     uint64_t sdm_display_id, sdm::SDMDisplayLifeCycleIntf* lifecycle_intf,
     sdm::SDMDisplayDrawCycleIntf* draw_cycle_intf)
     : sdm_display_id_(sdm_display_id),
@@ -53,12 +54,13 @@ SdmAtomicCommitSink::SdmAtomicCommitSink(
       draw_cycle_intf_(draw_cycle_intf) {
 }
 
-bool SdmAtomicCommitSink::TestAtomicCommit(AtomicCommitArgs& args) {
-  ALOGE("SdmAtomicCommitSink::TestAtomicCommit: test_only not supported.");
-  return false;
+std::unique_ptr<AtomicRequest> SdmAtomicStateManager::GetAtomicModeReqForArgs(
+    AtomicCommitArgs& args) {
+  ALOGE("GetAtomicModeReqForArgs not implemented for SdmAtomicStateManager");
+  return nullptr;
 }
 
-std::optional<AtomicCommitResult> SdmAtomicCommitSink::ExecuteAtomicCommit(
+std::optional<AtomicCommitResult> SdmAtomicStateManager::ExecuteAtomicCommit(
     AtomicCommitArgs& args) {
   AtomicCommitResult result = {};
   if (args.power_mode) {
@@ -97,15 +99,15 @@ std::optional<AtomicCommitResult> SdmAtomicCommitSink::ExecuteAtomicCommit(
   return result;
 }
 
-void SdmAtomicCommitSink::WaitLastFrame() {
+void SdmAtomicStateManager::WaitLastFrame() {
   // TODO: Implement this.
 }
 
-bool SdmAtomicCommitSink::IsActive() const {
+bool SdmAtomicStateManager::IsActive() const {
   return power_mode_ != sdm::SDMPowerMode::POWER_MODE_OFF;
 }
 
-bool SdmAtomicCommitSink::UpdateClientTarget(
+bool SdmAtomicStateManager::UpdateClientTarget(
     const LayerToPlaneJoiningPlan& plan) {
   if (!plan.client_z_order.has_value()) {
     // No client target to update.

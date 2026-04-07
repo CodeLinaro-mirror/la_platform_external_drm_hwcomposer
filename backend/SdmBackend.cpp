@@ -30,7 +30,7 @@
 #include <hwc_buffer_allocator.h>
 #include <hwc_socket_handler.h>
 
-#include "backend/sdm/SdmAtomicCommitSink.h"
+#include "backend/sdm/SdmAtomicStateManager.h"
 #include "backend/sdm/SdmCompositionPlanner.h"
 #include "backend/sdm/SdmDebugCallback.h"
 #include "backend/sdm/SnapAllocHandle.h"
@@ -234,6 +234,41 @@ class StubFbImporter : public DrmFbImporter {
     return nullptr;
   }
   ~StubFbImporter() override = default;
+};
+
+// AtomicCommitSink implementation for SDM. Currently does not support
+// multi-display configuration and simply forwards the commit to the
+// SdmAtomicStateManager.
+class SdmAtomicCommitSink : public AtomicCommitSink {
+ public:
+  SdmAtomicCommitSink() = default;
+  ~SdmAtomicCommitSink() override = default;
+
+  bool TestAtomicCommit(
+      const std::vector<std::pair<AtomicStateManager*, AtomicCommitArgs>>& args)
+      const override {
+    ALOGE("SdmAtomicCommitSink::TestAtomicCommit: test_only not supported.");
+    return false;
+  }
+
+  std::vector<std::pair<AtomicStateManager*, AtomicCommitResult>>
+  ExecuteAtomicCommit(
+      const std::vector<std::pair<AtomicStateManager*, AtomicCommitArgs>>& args)
+      override {
+    std::vector<std::pair<AtomicStateManager*, AtomicCommitResult>> results;
+    ALOGW_IF(args.size() > 1, "Multi-display atomic commit not supported");
+    for (auto [state_manager, commit_args] : args) {
+      auto sdm_atomic_state_manager = static_cast<SdmAtomicStateManager*>(
+          state_manager);
+      auto result = sdm_atomic_state_manager->ExecuteAtomicCommit(commit_args);
+      if (!result.has_value()) {
+        ALOGE("Failed to execute commit");
+        continue;
+      }
+      results.emplace_back(state_manager, result.value());
+    }
+    return results;
+  }
 };
 
 // Find an unused primary plane that's compatible with the crtc and bind it to
@@ -451,13 +486,17 @@ std::unique_ptr<DrmDisplayPipeline> SdmBackend::CreatePipeline(
   }
 
   // Construct backend implementations.
-  pipe->atomic_commit_sink = std::make_unique<
-      SdmAtomicCommitSink>(sdm_display_id.value(), life_cycle_intf_.get(),
-                           draw_cycle_intf_.get());
+  pipe->atomic_state_manager = std::make_unique<
+      SdmAtomicStateManager>(sdm_display_id.value(), life_cycle_intf_.get(),
+                             draw_cycle_intf_.get());
   pipe->planner = std::make_unique<
       SdmCompositionPlanner>(sdm_display_id.value(), layer_builder_intf_.get(),
                              draw_cycle_intf_.get());
   return pipe;
+}
+
+std::unique_ptr<AtomicCommitSink> SdmBackend::CreateAtomicCommitSink() {
+  return std::make_unique<SdmAtomicCommitSink>();
 }
 
 std::unique_ptr<BufferInfoGetter> SdmBackend::CreateBufferInfoGetter() {

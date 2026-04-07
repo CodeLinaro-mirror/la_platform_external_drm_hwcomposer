@@ -11,7 +11,7 @@ drm_hwcomposer_backend_defaults {
                 srcs: [
                     "backend/SdmBackend.cpp",
                     "backend/sdm/sdm_error.cpp",
-                    "backend/sdm/SdmAtomicCommitSink.cpp",
+                    "backend/sdm/SdmAtomicStateManager.cpp",
                     "backend/sdm/SdmCompositionPlanner.cpp",
                     "backend/sdm/SdmDebugCallback.cpp",
                     "backend/sdm/SnapAllocHandle.cpp",

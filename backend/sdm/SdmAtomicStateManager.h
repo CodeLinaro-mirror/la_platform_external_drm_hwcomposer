@@ -31,16 +31,20 @@ namespace android::drm_hwcomposer {
 
 struct LayerToPlaneJoiningPlan;
 
-// DrmAtomicCommitSink implementation that commits AtomicCommitArgs through SDM.
-class SdmAtomicCommitSink : public DrmAtomicCommitSink {
+class SdmAtomicStateManager : public AtomicStateManager {
  public:
-  SdmAtomicCommitSink(uint64_t sdm_display_id,
-                      sdm::SDMDisplayLifeCycleIntf* lifecycle_intf,
-                      sdm::SDMDisplayDrawCycleIntf* draw_cycle_intf);
+  SdmAtomicStateManager(uint64_t sdm_display_id,
+                        sdm::SDMDisplayLifeCycleIntf* lifecycle_intf,
+                        sdm::SDMDisplayDrawCycleIntf* draw_cycle_intf);
+  ~SdmAtomicStateManager() override = default;
 
-  bool TestAtomicCommit(AtomicCommitArgs& args) override;
-  std::optional<AtomicCommitResult> ExecuteAtomicCommit(
+  // Execute the AtomicCommitArgs for this display through the SDM interfaces.
+  std::optional<AtomicCommitResult> ExecuteAtomicCommit(AtomicCommitArgs& args);
+
+  // Not needed until multi-display commit is implemented.
+  std::unique_ptr<AtomicRequest> GetAtomicModeReqForArgs(
       AtomicCommitArgs& args) override;
+
   void WaitLastFrame() override;
   bool IsActive() const override;
 
