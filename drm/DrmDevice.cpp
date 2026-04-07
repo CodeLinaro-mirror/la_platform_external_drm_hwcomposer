@@ -122,12 +122,18 @@ auto DrmDevice::Init(const char *path) -> int {
                                                      cursor_height);
   }
 
-  if (drmSetMaster(*GetFd()) != 0) {
-    ALOGE("Failed to set drm master %d", errno);
-  }
-  if (drmIsMaster(*GetFd()) == 0) {
-    ALOGE("DRM/KMS master access required");
-    return -EACCES;
+  // Repurpose this property. Rather than dropping master after init, don't
+  // bother acquiring master at all. drm master is not needed to probe the list
+  // of drm resources.
+  bool acquire_master = !Properties::DropDrmMasterAfterInit();
+  if (acquire_master) {
+    if (drmSetMaster(*GetFd()) != 0) {
+      ALOGE("Failed to set drm master %d", errno);
+    }
+    if (drmIsMaster(*GetFd()) == 0) {
+      ALOGE("DRM/KMS master access required");
+      return -EACCES;
+    }
   }
 
   auto res = MakeDrmModeResUnique(*GetFd());
@@ -185,11 +191,6 @@ auto DrmDevice::Init(const char *path) -> int {
     if (plane) {
       planes_.emplace_back(std::move(plane));
     }
-  }
-
-  if (Properties::DropDrmMasterAfterInit()) {
-    ALOGI("Dropping drm master.");
-    drmDropMaster(*GetFd());
   }
 
   return 0;
