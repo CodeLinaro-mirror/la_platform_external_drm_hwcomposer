@@ -825,6 +825,7 @@ auto HwcDisplay::GetColorModes() -> std::vector<ColorMode> {
     modes.erase(std::remove_if(modes.begin(), modes.end(),
                                [](ColorMode m) {
                                  switch (m) {
+                                   case ColorMode::kNative:
                                    case ColorMode::kDciP3:
                                    case ColorMode::kDisplayP3:
                                      return false;
