@@ -16,16 +16,29 @@
 
 #include "DrmPlane.h"
 
+#include <drm/drm_mode.h>
+#include <xf86drmMode.h>
+
 #include <algorithm>
 #include <cerrno>
 #include <cinttypes>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 #include "bufferinfo/BufferInfoGetter.h"
+#include "compositor/LayerData.h"
 #include "drm/DrmColorOp.h"
 #include "drm/DrmCrtc.h"
 #include "drm/DrmDevice.h"
 #include "drm/DrmFbImporter.h"
+#include "drm/DrmUnique.h"
 #include "drm/ResourceManager.h"
 #include "utils/log.h"
 
@@ -510,7 +523,16 @@ auto DrmPlane::AtomicSetState(drmModeAtomicReq &pset, LayerData &layer,
 }
 
 auto DrmPlane::AtomicDisablePlane(drmModeAtomicReq &pset) -> int {
-  if (!crtc_property_.AtomicSet(pset, 0) || !fb_property_.AtomicSet(pset, 0)) {
+  // FIXME: to check whether needs to reset other properties as well.
+  if (!crtc_property_.AtomicSet(pset, 0) || !fb_property_.AtomicSet(pset, 0) ||
+      !crtc_x_property_.AtomicSet(pset, 0) ||
+      !crtc_y_property_.AtomicSet(pset, 0) ||
+      !crtc_w_property_.AtomicSet(pset, 0) ||
+      !crtc_h_property_.AtomicSet(pset, 0) ||
+      !src_x_property_.AtomicSet(pset, 0) ||
+      !src_y_property_.AtomicSet(pset, 0) ||
+      !src_w_property_.AtomicSet(pset, 0) ||
+      !src_h_property_.AtomicSet(pset, 0)) {
     return -EINVAL;
   }
 
