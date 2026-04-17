@@ -42,6 +42,7 @@ class Properties {
   static auto ForceP3Support() -> bool;
   static auto ForceDisableMrr() -> bool;
   static auto MinRefreshRate() -> std::optional<int>;
+  static auto HandleAllUEvents() -> bool;
 };
 
 }  // namespace android::drm_hwcomposer

@@ -20,6 +20,7 @@
 
 #include "utils/UEvent.h"
 #include "utils/log.h"
+#include "utils/properties.h"
 
 namespace android::drm_hwcomposer {
 
@@ -54,9 +55,10 @@ void UEventListener::ThreadFn() {
       continue;
 
     auto drm_event = uevent_str->find("DEVTYPE=drm_minor") != std::string::npos;
+    static const bool handle_all_uevents = Properties::HandleAllUEvents();
     auto hotplug_event = uevent_str->find("HOTPLUG=1") != std::string::npos;
 
-    if (drm_event && hotplug_event) {
+    if (drm_event && (handle_all_uevents || hotplug_event)) {
       constexpr useconds_t kDelayAfterUeventUs = 200000;
       /* We need some delay to ensure DrmConnector::UpdateModes() will query
        * correct modes list, otherwise at least RPI4 board may report 0 modes */
