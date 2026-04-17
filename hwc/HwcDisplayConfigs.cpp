@@ -117,7 +117,6 @@ bool HwcDisplayConfigs::Init(DrmConnector &connector) {
                                        : std::vector<OutputType>{
                                              OutputType::kSdr};
 
-  ConfigId first_config_id = next_config_id;
   uint32_t next_group_id = 1;
 
   for (const auto &output_type : hwc_supported_output_types) {
@@ -146,11 +145,51 @@ bool HwcDisplayConfigs::Init(DrmConnector &connector) {
     }
   }
 
-  /* We must have preferred mode. Set first mode as preferred
-   * in case KMS haven't reported anything. */
-  if (preferred_config_id == 0 && !hwc_configs.empty()) {
-    preferred_config_id = first_config_id;
+  // If the minimum refresh rate is specified, prune all refresh rates that do
+  // not meet/exceed the minimum (+/- 1Hz per tradition).
+  auto min_refresh = Properties::MinRefreshRate();
+  if (connector.IsInternal() && min_refresh) {
+    for (auto &[id, config] : hwc_configs) {
+      if (config.mode.GetVRefresh() > (*min_refresh - 1)) {
+        continue;
+      }
+
+      ALOGI("Disabling display mode %s (Refresh not above min)",
+            config.mode.GetName().c_str());
+      config.disabled = true;
+      if (id == preferred_config_id) {
+        preferred_config_id = 0;
+      }
+    }
   }
+
+  // We must have a preferred mode. Set first valid mode as preferred
+  // in case KMS haven't reported anything or the preferred mode was pruned.
+  if (preferred_config_id == 0) {
+    for (const auto &[id, config] : hwc_configs) {
+      if (!config.disabled) {
+        preferred_config_id = id;
+        ALOGI("Setting new preferred display mode %s",
+              config.mode.GetName().c_str());
+        break;
+      }
+    }
+  }
+
+  // If MRR is disabled, we disable all but the preferred mode
+  // to avoid SF choosing a mode we're not happy with.
+  if (connector.IsInternal() && Properties::ForceDisableMrr()) {
+    for (auto &[id, config] : hwc_configs) {
+      if (id != preferred_config_id) {
+        ALOGI("Disabling display mode %s (MRR disabled)",
+              config.mode.GetName().c_str());
+        config.disabled = true;
+      }
+    }
+  }
+
+  ALOGE_IF(preferred_config_id == 0,
+           "FATAL: Display has no valid configurations! Screen will be blank");
 
   return true;
 }
