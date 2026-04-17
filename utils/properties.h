@@ -40,6 +40,8 @@ class Properties {
   static auto DropDrmMasterAfterInit() -> bool;
   static auto ForcedHolePunchingEnabled() -> bool;
   static auto ForceP3Support() -> bool;
+  static auto ForceDisableMrr() -> bool;
+  static auto MinRefreshRate() -> std::optional<int>;
 };
 
 }  // namespace android::drm_hwcomposer
