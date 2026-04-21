@@ -16,22 +16,20 @@
 
 #pragma once
 
-#include <pthread.h>
+#include <android-base/thread_annotations.h>
 
-#include <cstdint>
-#include <map>
+#include <condition_variable>
+#include <cstddef>
 #include <memory>
-#include <optional>
+#include <mutex>
 #include <queue>
 #include <thread>
-
-#include <android-base/thread_annotations.h>
+#include <vector>
 
 #include "compositor/LayerData.h"
 #include "drm/AtomicStateManager.h"
 #include "drm/DrmDisplayPipeline.h"
-#include "drm/DrmMode.h"
-#include "math/mat3.h"
+#include "drm/DrmUnique.h"
 #include "utils/ColorUtil.h"
 #include "utils/fd.h"
 
@@ -162,10 +160,10 @@ class DrmAtomicStateManager : public AtomicStateManager {
   int frames_tracked_ GUARDED_BY(mutex_){};
 
   // Cached gamut mappings
-  std::map<std::tuple<Colorspace, Colorspace>, const mat3> color_transform_map_;
+  CscCache color_transform_map_;
   // Cached 1D LUTs
-  std::map<std::tuple<TransferFunction, size_t>, Lut1D> degamma_lut_1d_map_;
-  std::map<std::tuple<TransferFunction, size_t>, Lut1D> gamma_lut_1d_map_;
+  Lut1DCache degamma_lut_1d_map_;
+  Lut1DCache gamma_lut_1d_map_;
 };
 
 }  // namespace android::drm_hwcomposer
