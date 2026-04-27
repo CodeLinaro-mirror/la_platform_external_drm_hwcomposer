@@ -39,10 +39,10 @@ class Properties {
   static auto UseColorPipeline() -> bool;
   static auto DropDrmMasterAfterInit() -> bool;
   static auto ForcedHolePunchingEnabled() -> bool;
-  static auto ForceP3Support() -> bool;
   static auto ForceDisableMrr() -> bool;
   static auto MinRefreshRate() -> std::optional<int>;
   static auto HandleAllUEvents() -> bool;
+  static auto ForceColorMode() -> int;
 };
 
 }  // namespace android::drm_hwcomposer
