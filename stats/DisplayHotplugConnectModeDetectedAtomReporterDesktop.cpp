@@ -59,7 +59,6 @@ class DisplayHotplugConnectModeDetectedAtomReporterDesktop
     : public DisplayHotplugConnectModeDetectedAtomReporter {
  public:
   void PushAtom(Atom atom) override {
-    /* TODO(b/502944294): Reenable after DesktopAtoms are updated via ARSP.
     // The order of the arguments to createVendorAtom is determined by the
     // proto definition in libdesktopatoms.
     const char* deprecated_reverse_domain_name = "";
@@ -80,7 +79,6 @@ class DisplayHotplugConnectModeDetectedAtomReporterDesktop
       ALOGE_IF(!ret.isOk(), "Failed to report stats: %s",
                ret.getDescription().c_str());
     }
-    */
   }
 };
 }  // namespace
