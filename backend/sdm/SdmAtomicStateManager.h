@@ -18,6 +18,7 @@
 
 #include <cinttypes>
 
+#include "backend/BackendDisplayCapabilities.h"
 #include "drm/DrmAtomicCommitSink.h"
 
 #include <core/sdm_types.h>
@@ -25,6 +26,7 @@
 namespace sdm {
 class SDMDisplayDrawCycleIntf;
 class SDMDisplayLifeCycleIntf;
+class SDMDisplaySettingsIntf;
 }  // namespace sdm
 
 namespace android::drm_hwcomposer {
@@ -35,12 +37,15 @@ class SdmAtomicStateManager : public AtomicStateManager {
  public:
   SdmAtomicStateManager(uint64_t sdm_display_id,
                         sdm::SDMDisplayLifeCycleIntf* lifecycle_intf,
-                        sdm::SDMDisplayDrawCycleIntf* draw_cycle_intf);
+                        sdm::SDMDisplayDrawCycleIntf* draw_cycle_intf,
+                        sdm::SDMDisplaySettingsIntf* settings_intf);
   ~SdmAtomicStateManager() override = default;
 
   // Execute the AtomicCommitArgs for this display through the SDM interfaces.
   std::optional<AtomicCommitResult> ExecuteAtomicCommit(AtomicCommitArgs& args);
 
+  // AtomicStateManager:
+  //
   // Not needed until multi-display commit is implemented.
   std::unique_ptr<AtomicRequest> GetAtomicModeReqForArgs(
       AtomicCommitArgs& args) override;
@@ -48,14 +53,26 @@ class SdmAtomicStateManager : public AtomicStateManager {
   void WaitLastFrame() override;
   bool IsActive() const override;
 
+  // Returns the ColorModes that this SDM display supports.
+  std::vector<ColorMode> GetColorModes() const;
+
  private:
   // If the LayerToPlaneJoiningPlan has a client target, update the client
   // target in SDM.
   bool UpdateClientTarget(const LayerToPlaneJoiningPlan& plan);
 
+  // Initialize color_modes_ and colorspace_map_.
+  void InitColorModes();
+
+  // Get the supported color modes from the SDMDisplaySettingsIntf.
+  std::vector<int32_t> GetSdmColorModes() const;
+
   uint64_t sdm_display_id_;
   sdm::SDMDisplayLifeCycleIntf* lifecycle_intf_;
   sdm::SDMDisplayDrawCycleIntf* draw_cycle_intf_;
+  sdm::SDMDisplaySettingsIntf* settings_intf_;
+  std::vector<ColorMode> color_modes_;
+  std::map<Colorspace, ColorMode> colorspace_map_;
   sdm::SDMPowerMode power_mode_ = sdm::SDMPowerMode::POWER_MODE_OFF;
 };
 
