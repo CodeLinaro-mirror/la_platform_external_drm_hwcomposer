@@ -18,11 +18,14 @@
 
 #include "backend/sdm/SdmAtomicStateManager.h"
 
+#include <optional>
+
 #include "backend/sdm/SnapAllocHandle.h"
 #include "backend/sdm/sdm_error.h"
 #include "compositor/LayerData.h"
 #include "compositor/LayerToPlaneJoiningPlan.h"
 #include "hwc/HwcDisplay.h"
+#include "utils/ColorUtil.h"
 #include "utils/log.h"
 
 #include <sdm_interface_factory_v2.h>
@@ -43,15 +46,76 @@ std::optional<sdm::SDMPowerMode> ToSdmPowerMode(
       return std::nullopt;
   }
 }
+
+// The sdm_color_mode is the same value as the AIDL color mode. Check the range
+// and convert it to the stronger enum type.
+std::optional<ColorMode> ToColorMode(int32_t sdm_color_mode) {
+  if (sdm_color_mode < static_cast<int32_t>(ColorMode::kNative) ||
+      sdm_color_mode > static_cast<int32_t>(ColorMode::kDisplayBt2020)) {
+    ALOGW("Got an out of range ColorMode: %d", sdm_color_mode);
+    return std::nullopt;
+  }
+  return static_cast<ColorMode>(sdm_color_mode);
+}
 }  // namespace
 
 SdmAtomicStateManager::SdmAtomicStateManager(
 
     uint64_t sdm_display_id, sdm::SDMDisplayLifeCycleIntf* lifecycle_intf,
-    sdm::SDMDisplayDrawCycleIntf* draw_cycle_intf)
+    sdm::SDMDisplayDrawCycleIntf* draw_cycle_intf,
+    sdm::SDMDisplaySettingsIntf* settings_intf)
     : sdm_display_id_(sdm_display_id),
       lifecycle_intf_(lifecycle_intf),
-      draw_cycle_intf_(draw_cycle_intf) {
+      draw_cycle_intf_(draw_cycle_intf),
+      settings_intf_(settings_intf) {
+  InitColorModes();
+}
+
+void SdmAtomicStateManager::InitColorModes() {
+  auto sdm_color_modes = GetSdmColorModes();
+  for (auto sdm_mode : sdm_color_modes) {
+    auto color_mode = ToColorMode(sdm_mode);
+    if (!color_mode) {
+      continue;
+    }
+    auto colorspace = ColorUtil::ToColorspace(color_mode.value());
+    auto it = colorspace_map_.find(colorspace);
+    if (it != colorspace_map_.end()) {
+      ALOGW(
+          "ColorModes %d and %d both map to Colorspace %d. Skipping ColorMode "
+          "%d",
+          static_cast<int32_t>(*color_mode), static_cast<int32_t>(it->second),
+          static_cast<int32_t>(it->first), static_cast<int32_t>(*color_mode));
+      continue;
+    }
+    color_modes_.push_back(color_mode.value());
+    colorspace_map_[colorspace] = color_modes_.back();
+  }
+  if (color_modes_.empty()) {
+    ALOGE(
+        "InitColorModes resulted in no ColorModes being set. Falling back to "
+        "kNative.");
+    color_modes_.push_back(ColorMode::kNative);
+    colorspace_map_[Colorspace::kDefault] = ColorMode::kNative;
+  }
+}
+
+std::vector<int32_t> SdmAtomicStateManager::GetSdmColorModes() const {
+  uint32_t out_num_modes = 0;
+  auto display_error = settings_intf_->GetColorModes(sdm_display_id_,
+                                                     &out_num_modes, nullptr);
+  if (display_error != sdm::kErrorNone) {
+    ALOGE("GetColorModes failed: %s", ErrorToString(display_error).c_str());
+    return {static_cast<int32_t>(ColorMode::kNative)};
+  }
+  std::vector<int32_t> sdm_color_modes(out_num_modes);
+  display_error = settings_intf_->GetColorModes(sdm_display_id_, &out_num_modes,
+                                                sdm_color_modes.data());
+  if (display_error != sdm::kErrorNone) {
+    ALOGE("GetColorModes failed: %s", ErrorToString(display_error).c_str());
+    return {static_cast<int32_t>(ColorMode::kNative)};
+  }
+  return sdm_color_modes;
 }
 
 std::unique_ptr<AtomicRequest> SdmAtomicStateManager::GetAtomicModeReqForArgs(
@@ -76,6 +140,26 @@ std::optional<AtomicCommitResult> SdmAtomicStateManager::ExecuteAtomicCommit(
         return std::nullopt;
       }
       power_mode_ = *new_power_mode;
+    }
+  }
+  if (args.colorspace) {
+    ColorMode color_mode = ColorMode::kNative;
+    auto it = colorspace_map_.find(*args.colorspace);
+    ALOGE_IF(it == colorspace_map_.end(),
+             "Did not find ColorMode for Colorspace %d",
+             static_cast<int>(*args.colorspace));
+    if (it != colorspace_map_.end()) {
+      color_mode = it->second;
+    }
+    // Hardcode to colorimetric render intent.
+    const int32_t kColorimetricRenderIntent = 0;
+    auto display_error = settings_intf_->SetColorModeWithRenderIntent(
+        sdm_display_id_, static_cast<int32_t>(color_mode),
+        kColorimetricRenderIntent);
+    if (display_error != sdm::kErrorNone) {
+      ALOGE("SetColorModeWithRenderIntent failed: %s",
+            ErrorToString(display_error).c_str());
+      return std::nullopt;
     }
   }
   if (args.composition) {
@@ -105,6 +189,10 @@ void SdmAtomicStateManager::WaitLastFrame() {
 
 bool SdmAtomicStateManager::IsActive() const {
   return power_mode_ != sdm::SDMPowerMode::POWER_MODE_OFF;
+}
+
+std::vector<ColorMode> SdmAtomicStateManager::GetColorModes() const {
+  return color_modes_;
 }
 
 bool SdmAtomicStateManager::UpdateClientTarget(

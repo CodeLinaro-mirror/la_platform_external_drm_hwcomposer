@@ -117,6 +117,20 @@ class SnapAllocBufferInfoGetter : public BufferInfoMapperMetadata {
   }
 };
 
+class SdmDisplayCapabilities : public BackendDisplayCapabilities {
+ public:
+  explicit SdmDisplayCapabilities(const SdmAtomicStateManager* state_manager)
+      : state_manager_(state_manager) {
+  }
+
+  std::optional<std::vector<ColorMode>> GetColorModeOverrides() const {
+    return state_manager_->GetColorModes();
+  }
+
+ private:
+  const SdmAtomicStateManager* state_manager_;
+};
+
 // TODO: These need to be plumbed back to drm_hwcomposer, or intentionally left
 // unimplemented.
 class StubCallbackInterface : public sdm::SDMCompositorCbIntf {
@@ -550,9 +564,12 @@ std::unique_ptr<DrmDisplayPipeline> SdmBackend::CreatePipeline(
   }
 
   // Construct backend implementations.
-  pipe->atomic_state_manager = std::make_unique<
+  auto state_manager = std::make_unique<
       SdmAtomicStateManager>(sdm_display_id.value(), life_cycle_intf_.get(),
-                             draw_cycle_intf_.get());
+                             draw_cycle_intf_.get(), settings_intf_.get());
+  pipe->capabilities = std::make_unique<SdmDisplayCapabilities>(
+      state_manager.get());
+  pipe->atomic_state_manager = std::move(state_manager);
   pipe->planner = std::make_unique<
       SdmCompositionPlanner>(sdm_display_id.value(), layer_builder_intf_.get(),
                              draw_cycle_intf_.get());
