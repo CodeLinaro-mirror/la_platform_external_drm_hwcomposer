@@ -69,6 +69,12 @@ SdmAtomicStateManager::SdmAtomicStateManager(
       draw_cycle_intf_(draw_cycle_intf),
       settings_intf_(settings_intf) {
   InitColorModes();
+
+  // Disable SDM idle timeout mechanism. drmhwc has an idle timeout already,
+  // and the SDM one seems to result in jank.
+  auto display_error = settings_intf_->SetIdleTimeout(0);
+  ALOGE_IF(display_error != sdm::kErrorNone, "Error disabling timeout: %s",
+           ErrorToString(display_error).c_str());
 }
 
 void SdmAtomicStateManager::InitColorModes() {
