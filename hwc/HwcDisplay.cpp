@@ -205,7 +205,6 @@ void HwcDisplay::SetOutputType(OutputType hdr_output_type) {
     case OutputType::kHdr10: {
       SetHdrOutputMetadata(ui::Hdr::HDR10);
       min_bpc_ = 8;
-      colorspace_ = Colorspace::kBt2020Rgb;
       break;
     }
     case OutputType::kSystem: {
@@ -214,7 +213,6 @@ void HwcDisplay::SetOutputType(OutputType hdr_output_type) {
       if (!hdr_types.empty()) {
         SetHdrOutputMetadata(hdr_types.front());
         min_bpc_ = 8;
-        colorspace_ = Colorspace::kBt2020Rgb;
         break;
       }
       [[fallthrough]];
@@ -226,7 +224,6 @@ void HwcDisplay::SetOutputType(OutputType hdr_output_type) {
     default:
       hdr_metadata_ = std::make_shared<hdr_output_metadata>();
       min_bpc_ = 6;
-      colorspace_ = Colorspace::kDefault;
       transfer_func_ = TransferFunction::kUnknown;
   }
 }
@@ -241,6 +238,7 @@ HwcDisplay::ConfigError HwcDisplay::SetConfig(ConfigId config) {
   }
   if (IsInHeadlessMode()) {
     configs_.active_config_id = config;
+    hwc_->LogRefreshRateChanges();
     return ConfigError::kNone;
   }
 
@@ -262,8 +260,9 @@ HwcDisplay::ConfigError HwcDisplay::SetConfig(ConfigId config) {
   ALOGV("Blocking config succeeded.");
   configs_.active_config_id = config;
   staged_mode_config_id_.reset();
-  vsync_worker_->SetVsyncPeriodNs(new_config->mode.GetVSyncPeriodNs());
   // set new vsync period
+  vsync_worker_->SetVsyncPeriodNs(new_config->mode.GetVSyncPeriodNs());
+  hwc_->LogRefreshRateChanges();
   return ConfigError::kNone;
 }
 
@@ -302,6 +301,7 @@ auto HwcDisplay::QueueConfig(ConfigId config, int64_t desired_time,
   // Enable vsync events until the mode has been applied.
   vsync_worker_->SetVsyncTimestampTracking(true);
 
+  hwc_->LogRefreshRateChanges();
   return ConfigError::kNone;
 }
 
