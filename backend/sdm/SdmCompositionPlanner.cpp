@@ -148,6 +148,40 @@ auto SdmCompositionPlanner::ValidateDisplay(const ICompositorDisplay* display)
         changed_composition_types[i]);
   }
 
+  // Get DisplayRequests from SDM.
+  int32_t display_reqs = 0;
+  std::vector<sdm::LayerId> requested_layers(layer_mappings_.size());
+  std::vector<int32_t> requested_masks(layer_mappings_.size());
+  display_error = draw_cycle_intf_
+                      ->GetDisplayRequests(sdm_display_id_, &display_reqs,
+                                           &num_elements,
+                                           &requested_layers.front(),
+                                           &requested_masks.front());
+
+  if (num_elements > requested_layers.size()) {
+    ALOGE(
+        "GetDisplayRequests out_num_elements is larger than the "
+        "number of layers.");
+    num_elements = requested_layers.size();
+  }
+  // This doesn't appear to be set in SDM.
+  ALOGW_IF(display_reqs != 0, "Got unexpected display_reqs: %d", display_reqs);
+
+  // For each SDM layer id, find the corresponding HwcLayer.
+  std::vector<const HwcLayer*> punch_out_layers;
+  for (int i = 0; i < num_elements; i++) {
+    auto hwc_layer = GetHwcLayer(requested_layers[i]);
+    if (hwc_layer == nullptr) {
+      ALOGE("couldn't find hwc layer id for sdm layer id: %d",
+            static_cast<int>(requested_layers[i]));
+      continue;
+    }
+    int32_t mask = requested_masks[i];
+    if (mask & static_cast<int32_t>(sdm::SDMLayerRequest::ClearClientTarget)) {
+      punch_out_layers.push_back(hwc_layer);
+    }
+  }
+
   // LayerToPlaneJoiningPlan.plane is always set to nullptr. This is fine
   // because drm resource tracking is done in the SDM library, and
   // drm_hwcomposer only uses the plane in the drm-based composition planner and
@@ -198,6 +232,7 @@ auto SdmCompositionPlanner::ValidateDisplay(const ICompositorDisplay* display)
   // TODO: Plumb the validation and flattening stats.
   return ValidatedComposition{
       .composition_types = composition_type_map,
+      .punch_out_layers = punch_out_layers,
       .composition_plan = composition_plan,
       .flatten_reason = FlattenReason::kNone,
       .cursor_plane_validated = std::nullopt,
