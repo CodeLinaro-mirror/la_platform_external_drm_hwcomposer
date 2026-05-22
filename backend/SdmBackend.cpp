@@ -138,7 +138,7 @@ class StubCallbackInterface : public sdm::SDMCompositorCbIntf {
   StubCallbackInterface(SdmIdMapper* id_mapper) : id_mapper_(id_mapper) {
   }
   void OnHotplug(uint64_t in_display, bool in_connected) override {
-    ALOGI("*STUB* StubCallbackInterface::OnHotplug(%d, %d)", (int)in_display,
+    ALOGV("*STUB* StubCallbackInterface::OnHotplug(%d, %d)", (int)in_display,
           in_connected);
 
     // Only do this for external displays.
@@ -149,26 +149,26 @@ class StubCallbackInterface : public sdm::SDMCompositorCbIntf {
   }
 
   void OnRefresh(uint64_t in_display) override {
-    ALOGI("*STUB* StubCallbackInterface::OnRefresh");
+    ALOGV("*STUB* StubCallbackInterface::OnRefresh");
   }
 
   void OnVsync(uint64_t in_display, int64_t in_timestamp,
                int32_t in_vsync_period_nanos) override {
-    ALOGI("*STUB* StubCallbackInterface::OnVsync");
+    ALOGV("*STUB* StubCallbackInterface::OnVsync");
   }
 
   void OnSeamlessPossible(uint64_t in_display) override {
-    ALOGI("*STUB* StubCallbackInterface::OnSeamlessPossible");
+    ALOGV("*STUB* StubCallbackInterface::OnSeamlessPossible");
   }
 
   void OnVsyncIdle(uint64_t in_display) override {
-    ALOGI("*STUB* StubCallbackInterface::OnVsyncIdle");
+    ALOGV("*STUB* StubCallbackInterface::OnVsyncIdle");
   }
 
   void OnVsyncPeriodTimingChanged(
       uint64_t in_display,
       const sdm::SDMVsyncPeriodChangeTimeline& timeline) override {
-    ALOGI("*STUB* StubCallbackInterface::OnVsyncPeriodTimingChanged");
+    ALOGV("*STUB* StubCallbackInterface::OnVsyncPeriodTimingChanged");
   }
 
  private:
@@ -183,73 +183,73 @@ class StubSideBandCompositorCallbacks
   void NotifyQsyncChange(uint64_t /*display_id*/, bool /*qsync_enabled*/,
                          uint32_t /*refresh_rate*/,
                          uint32_t /*qsync_refresh_rate*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::NotifyQsyncChange");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::NotifyQsyncChange");
   }
 
   void NotifyCameraSmoothInfo(sdm::SDMCameraSmoothOp /*op*/,
                               int32_t /*fps*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::NotifyCameraSmoothInfo");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::NotifyCameraSmoothInfo");
   }
 
   void NotifyResolutionChange(uint64_t /*display_id*/,
                               sdm::SDMConfigAttributes& /*attr*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::NotifyResolutionChange");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::NotifyResolutionChange");
   }
 
   void NotifyTUIEventDone(uint32_t /*ret*/, uint32_t /*disp_id*/,
                           sdm::SDMTUIEventType /*type*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::NotifyTUIEventDone");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::NotifyTUIEventDone");
   }
 
   void NotifyIdleStatus(bool /*status*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::NotifyIdleStatus");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::NotifyIdleStatus");
   }
 
   void NotifyCWBStatus(int32_t /*status*/, void* /*buffer*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::NotifyCWBStatus");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::NotifyCWBStatus");
   }
 
   void NotifyContentFps(const std::string& /*name*/, int32_t /*fps*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::NotifyContentFps");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::NotifyContentFps");
   }
 
   // qservice
   void OnHdmiHotplug(bool /*connected*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::OnHdmiHotplug");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::OnHdmiHotplug");
   }
   void OnCECMessageReceived(char* /*message*/, int /*len*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::OnCECMessageReceived");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::OnCECMessageReceived");
   }
 
   // gl color convert callbacks
   void InitColorConvert(uint64_t /*display*/, bool /*secure*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::InitColorConvert");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::InitColorConvert");
   }
   void ColorConvertBlit(uint64_t /*display*/,
                         sdm::ColorConvertBlitContext* /*ctx*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::ColorConvertBlit");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::ColorConvertBlit");
   }
   void ResetColorConvert(uint64_t /*display*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::ResetColorConvert");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::ResetColorConvert");
   }
   void DestroyColorConvert(uint64_t /*display*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::DestroyColorConvert");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::DestroyColorConvert");
   }
 
   // Histogram callbacks
   void StartHistogram(uint64_t /*display*/, int /*max_frames*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::StartHistogram");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::StartHistogram");
   }
   void StopHistogram(uint64_t /*display*/, bool /*teardown*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::StopHistogram");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::StopHistogram");
   }
   void NotifyHistogram(uint64_t /*display*/, int /*fd*/, uint64_t /*blob_id*/,
                        uint32_t /*panel_width*/,
                        uint32_t /*panel_height*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::NotifyHistogram");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::NotifyHistogram");
   }
   std::string DumpHistogram(uint64_t /*display*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::DumpHistogram");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::DumpHistogram");
     return "";
   }
   void CollectHistogram(
@@ -257,25 +257,25 @@ class StubSideBandCompositorCallbacks
       int32_t /*samples_size*/[NUM_HISTOGRAM_COLOR_COMPONENTS],
       uint64_t* /*samples*/[NUM_HISTOGRAM_COLOR_COMPONENTS],
       uint64_t* /*numFrames*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::CollectHistogram");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::CollectHistogram");
   }
   sdm::DisplayError GetHistogramAttributes(
       uint64_t /*display*/, int32_t* /*format*/, int32_t* /*dataspace*/,
       uint8_t* /*supported_components*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::GetHistogramAttributes");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::GetHistogramAttributes");
     return sdm::kErrorNone;
   }
 
   // gl layer stitch
   void StitchLayers(uint64_t /*display*/,
                     sdm::LayerStitchContext* /*params*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::StitchLayers");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::StitchLayers");
   }
   void InitLayerStitch(uint64_t /*display*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::InitLayerStitch");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::InitLayerStitch");
   }
   void DestroyLayerStitch(uint64_t /*display*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::DestroyLayerStitch");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::DestroyLayerStitch");
   }
 
   sdm::nsecs_t SystemTime(int clock) override {
@@ -287,7 +287,7 @@ class StubSideBandCompositorCallbacks
 
   int GetDemuraFilePaths(const sdm::GenericPayload& /*in*/,
                          sdm::GenericPayload* /*out*/) override {
-    ALOGI("*STUB* StubSideBandCompositorCallbacks::GetDemuraFilePaths");
+    ALOGV("*STUB* StubSideBandCompositorCallbacks::GetDemuraFilePaths");
     return 0;
   }
 };
