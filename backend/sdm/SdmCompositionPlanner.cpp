@@ -69,6 +69,19 @@ SdmCompositionPlanner::SdmCompositionPlanner(
       draw_cycle_intf_(draw_cycle_intf) {
 }
 
+SdmCompositionPlanner::~SdmCompositionPlanner() {
+  if (!layer_mappings_.empty()) {
+    draw_cycle_intf_->WaitForDrawCycleToComplete(sdm_display_id_);
+    for (const auto& [_, sdm_layer_id] : layer_mappings_) {
+      auto display_error = layer_intf_->DestroyLayer(sdm_display_id_,
+                                                     sdm_layer_id);
+      ALOGE_IF(display_error != sdm::kErrorNone,
+               "DestroyLayer failed during deconstruction: %s",
+               ErrorToString(display_error).c_str());
+    }
+  }
+}
+
 auto SdmCompositionPlanner::ValidateDisplay(const ICompositorDisplay* display)
     -> ValidatedComposition {
   // Create/destroy new/old layers and update the layer properties for each

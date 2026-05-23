@@ -40,6 +40,7 @@ class SdmCompositionPlanner : public CompositionPlanner {
   SdmCompositionPlanner(uint64_t sdm_display_id,
                         sdm::SDMDisplayLayerBuilderIntf* layer_intf,
                         sdm::SDMDisplayDrawCycleIntf* draw_cycle_intf);
+  ~SdmCompositionPlanner() override;
 
   auto ValidateDisplay(const ICompositorDisplay* display)
       -> ValidatedComposition override;
