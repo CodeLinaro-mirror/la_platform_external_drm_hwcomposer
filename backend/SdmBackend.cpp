@@ -422,6 +422,10 @@ SdmBackend::SdmBackend() : BackendManager::Backend(kDriverName) {
 SdmBackend::~SdmBackend() = default;
 
 bool SdmBackend::Init() {
+  if (initialized_) {
+    ALOGI("SdmBackend is already initialized. Skipping.");
+    return true;
+  }
   ALOGI("Initializing SdmBackend");
   id_mapper_ = std::make_unique<SdmIdMapper>();
 
@@ -493,6 +497,7 @@ bool SdmBackend::Init() {
   life_cycle_intf_->RegisterSideBandCallback(sideband_callbacks_.get(), true);
 
   ALOGI("Finished initializing SdmBackend");
+  initialized_ = true;
   return true;
 }
 

@@ -80,6 +80,7 @@ class SdmBackend : public BackendManager::Backend {
   std::unique_ptr<sdm::SDMSideBandCompositorCbIntf> sideband_callbacks_;
 
   std::unique_ptr<SdmIdMapper> id_mapper_;
+  bool initialized_{false};
 
   static SdmBackend instance;
 };
