@@ -42,7 +42,6 @@ class Properties {
   static auto ForcedHolePunchingEnabled() -> bool;
   static auto ForceDisableMrr() -> bool;
   static auto MinRefreshRate() -> std::optional<int>;
-  static auto HandleAllUEvents() -> bool;
   static auto ForceColorMode() -> int;
 };
 

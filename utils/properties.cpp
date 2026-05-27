@@ -121,14 +121,6 @@ auto Properties::ForceColorMode() -> int {
 }
 
 /**
- * Workaround for b/503724602. Process the hotplug handler for all UEvents,
- * regardless of whether HOTPLUG=1 is set.
- */
-auto Properties::HandleAllUEvents() -> bool {
-  return (property_get_bool("vendor.hwc.drm.handle_all_uevents", 0) != 0);
-}
-
-/**
  * Determine if color pipeline feature is enabled. This uses the color pipeline
  * plane property to configure color settings instead of color_encoding etc.
  */
