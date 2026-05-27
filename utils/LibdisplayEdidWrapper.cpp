@@ -63,9 +63,10 @@ void LibdisplayEdidWrapper::GetSupportedHdrTypes(std::vector<ui::Hdr> &types) {
   }
 }
 
-void LibdisplayEdidWrapper::GetHdrCapabilities(
-    std::vector<ui::Hdr> &types, float *max_luminance,
-    float *max_average_luminance, float *min_luminance) {
+void LibdisplayEdidWrapper::GetHdrCapabilities(std::vector<ui::Hdr> &types,
+                                               float *max_luminance,
+                                               float *max_average_luminance,
+                                               float *min_luminance) {
   GetSupportedHdrTypes(types);
 
   const auto *hdr_static_meta = di_info_get_hdr_static_metadata(info_);
