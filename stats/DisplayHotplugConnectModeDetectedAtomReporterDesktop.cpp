@@ -59,11 +59,6 @@ class DisplayHotplugConnectModeDetectedAtomReporterDesktop
     : public DisplayHotplugConnectModeDetectedAtomReporter {
  public:
   void PushAtom(Atom atom) override {
-    /* TODO(b/502944294): Logging temporarily disabled for 3-step process to
-     * update the atom.
-     *   1. Disable logging in ag.
-     *   2. Update the atom in arsp.
-     *   3. Reenable logging in ag with the updated atom.
     // The order of the arguments to createVendorAtom is determined by the
     // proto definition in libdesktopatoms.
     const char* deprecated_reverse_domain_name = "";
@@ -73,7 +68,12 @@ class DisplayHotplugConnectModeDetectedAtomReporterDesktop
                          atom.resolution_x, atom.resolution_y,
                          atom.refresh_rate, atom.dpi_x, atom.dpi_y,
                          ToProtoEnum(atom.display_type), atom.is_preferred,
-                         atom.make.c_str(), atom.model.c_str(), atom.year);
+                         atom.make.c_str(), atom.model.c_str(), atom.year,
+                         /*hdr_types=*/{}, /*max_luminance=*/0.0F,
+                         /*max_average_luminance=*/0.0F, /*min_luminance=*/0.0F,
+                         DesktopAtoms::DisplayHotplugConnectModeDetected::
+                             ConnectionType::CONNECTION_TYPE_UNSPECIFIED,
+                         /*vrr_range_min=*/0, /*vrr_range_max=*/0);
 
     auto stats_service = IStats::fromBinder(ndk::SpAIBinder(
         AServiceManager_checkService(kStatsServiceName.c_str())));
@@ -84,7 +84,6 @@ class DisplayHotplugConnectModeDetectedAtomReporterDesktop
       ALOGE_IF(!ret.isOk(), "Failed to report stats: %s",
                ret.getDescription().c_str());
     }
-    */
   }
 };
 }  // namespace
