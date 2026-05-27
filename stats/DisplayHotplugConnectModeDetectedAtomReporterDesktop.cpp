@@ -59,6 +59,11 @@ class DisplayHotplugConnectModeDetectedAtomReporterDesktop
     : public DisplayHotplugConnectModeDetectedAtomReporter {
  public:
   void PushAtom(Atom atom) override {
+    /* TODO(b/502944294): Logging temporarily disabled for 3-step process to
+     * update the atom.
+     *   1. Disable logging in ag.
+     *   2. Update the atom in arsp.
+     *   3. Reenable logging in ag with the updated atom.
     // The order of the arguments to createVendorAtom is determined by the
     // proto definition in libdesktopatoms.
     const char* deprecated_reverse_domain_name = "";
@@ -79,6 +84,7 @@ class DisplayHotplugConnectModeDetectedAtomReporterDesktop
       ALOGE_IF(!ret.isOk(), "Failed to report stats: %s",
                ret.getDescription().c_str());
     }
+    */
   }
 };
 }  // namespace
