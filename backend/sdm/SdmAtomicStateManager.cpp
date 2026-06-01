@@ -168,6 +168,16 @@ std::optional<AtomicCommitResult> SdmAtomicStateManager::ExecuteAtomicCommit(
       return std::nullopt;
     }
   }
+  if (args.color_matrix) {
+    auto display_error = settings_intf_->SetColorTransform(
+        sdm_display_id_, std::vector<float>(args.color_matrix->begin(),
+                                            args.color_matrix->end()));
+    if (display_error != sdm::kErrorNone) {
+      ALOGE("SetColorTransform failed: %s",
+            ErrorToString(display_error).c_str());
+      return std::nullopt;
+    }
+  }
   if (args.composition) {
     if (!UpdateClientTarget(*args.composition)) {
       ALOGE("UpdateClientTarget failed");
