@@ -218,9 +218,12 @@ void HwcDisplay::SetOutputType(OutputType hdr_output_type) {
       }
       [[fallthrough]];
     }
-    case OutputType::kInvalid:
-      [[fallthrough]];
     case OutputType::kSdr:
+      hdr_metadata_ = std::make_shared<hdr_output_metadata>();
+      min_bpc_ = 6;
+      transfer_func_ = TransferFunction::kSrgb;
+      break;
+    case OutputType::kInvalid:
       [[fallthrough]];
     default:
       hdr_metadata_ = std::make_shared<hdr_output_metadata>();
@@ -908,6 +911,11 @@ void HwcDisplay::GetHdrCapabilities(std::vector<ui::Hdr> *types,
     return;
   }
 
+  if (GetPipe().connector->Get()->IsInternal() &&
+      !hwc_->GetResMan().PersistentHdrEnabled()) {
+    return;
+  }
+
   // Return HDR caps only when we have the ability to set HDR
   DrmDisplayPipeline &pipeline = GetPipe();
   if (pipeline.connector == nullptr || pipeline.connector->Get() == nullptr ||
@@ -942,11 +950,11 @@ auto HwcDisplay::StartHdcp() -> bool {
    */
   if (hdcpcon_ == nullptr) {
     ALOGE(
-        "HDCP requested, but HDCP properties not available on that "
+        "Client requested HDCP, but HDCP properties not available on that "
         "display");
     return false;
   }
-  ALOGI("HDCP requested to start");
+  ALOGI("Client requested to start HDCP");
   hdcpcon_->Start();
   return true;
 }

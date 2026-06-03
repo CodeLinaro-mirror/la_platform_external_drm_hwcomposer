@@ -43,6 +43,7 @@ class Properties {
   static auto ForceDisableMrr() -> bool;
   static auto MinRefreshRate() -> std::optional<int>;
   static auto ForceColorMode() -> int;
+  static auto PersistentHdrEnabled() -> bool;
 };
 
 }  // namespace android::drm_hwcomposer
