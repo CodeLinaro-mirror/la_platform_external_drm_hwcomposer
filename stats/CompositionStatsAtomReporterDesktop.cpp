@@ -127,27 +127,22 @@ class CompositionStatsReporterDesktop : public CompositionStatsAtomReporter {
           FlattenReasonToString(flatten_reason).c_str(), frame_count,
           layer_count, used_plane_count, total_pixops, gpu_pixops);
 
-    /* TODO(519565251): Reporting temporarily disabled for 4-step process to
-     * update the atom.
-     *   1. Disable reporting in ag.
-     *   2. Update the atom in arsp.
-     *   3. Cherrypick the atom changes to ag.
-     *   4. Revert the ag change from step 1 to reenable reporting.
-
     // The order of the arguments to createVendorAtom is determined by the
     // proto definition in libdesktopatoms.
     const char* kDeprecatedReverseDomainName = "";
     const VendorAtom atom = DesktopAtoms::
         createVendorAtom(DesktopAtoms::HWC_COMPOSITION_STATS,
                          kDeprecatedReverseDomainName, display_handle,
-                         0,
-                         0,
-                         0, present_failed,
+                         /*presented_frame_count=*/0L,
+                         /*present_failed_count=*/0L,
+                         /*validate_failed_count=*/0L, present_failed,
                          ValidationResultToAtomType(validation_result),
                          FlattenReasonToAtomType(flatten_reason), frame_count,
                          layer_count, used_plane_count,
                          static_cast<int64_t>(total_pixops),
-                         static_cast<int64_t>(gpu_pixops));
+                         static_cast<int64_t>(gpu_pixops),
+                         /*present_error_code=*/0,
+                         /*validation_error_code=*/0);
 
     auto stats_service = IStats::fromBinder(ndk::SpAIBinder(
         AServiceManager_checkService(kStatsServiceName.c_str())));
@@ -157,7 +152,6 @@ class CompositionStatsReporterDesktop : public CompositionStatsAtomReporter {
       ALOGE_IF(!ret.isOk(), "Failed to report stats: %s",
                ret.getDescription().c_str());
     }
-     */
   }
 };
 
