@@ -112,9 +112,11 @@ bool HwcDisplayConfigs::Init(DrmConnector &connector) {
   // Order determines preferred output type
   // TODO(498675364): Disable HDR output types until internal panel brightness
   // adjustment is supported
+  bool enable_hdr = Properties::UseColorPipeline() &&
+                    (connector.IsExternal() ||
+                     Properties::PersistentHdrEnabled());
   const std::vector<OutputType>
-      hwc_supported_output_types = Properties::UseColorPipeline() &&
-                                           connector.IsExternal()
+      hwc_supported_output_types = enable_hdr
                                        ? std::vector<
                                              OutputType>{OutputType::kSystem,
                                                          OutputType::kSdr}
@@ -122,7 +124,6 @@ bool HwcDisplayConfigs::Init(DrmConnector &connector) {
                                              OutputType::kSdr};
 
   uint32_t next_group_id = 1;
-
   for (const auto &output_type : hwc_supported_output_types) {
     for (const auto &mode : connector.GetModes()) {
       bool disabled = false;
