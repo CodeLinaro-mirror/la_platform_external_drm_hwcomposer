@@ -423,6 +423,7 @@ drm_hwcomposer_atom_reporter_library {
         "libdrm",
         "libhardware",
         "liblog",
+        "libui",
     ],
     soong_config_variables: {
         atom_reporter: {
