@@ -16,9 +16,16 @@
 
 #pragma once
 
+#include <cutils/native_handle.h>
+
+#include <memory>
+#include <optional>
+
 #include "bufferinfo/BufferInfoGetter.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
+
+struct BufferInfo;
 
 class BufferInfoMapperMetadata : public BufferInfoGetter {
  public:
@@ -28,6 +35,7 @@ class BufferInfoMapperMetadata : public BufferInfoGetter {
 
   static int GetFds(buffer_handle_t handle, BufferInfo *bo);
 
-  static BufferInfoGetter *CreateInstance();
+  static std::unique_ptr<BufferInfoGetter> CreateInstance();
 };
-}  // namespace android
+
+}  // namespace android::drm_hwcomposer

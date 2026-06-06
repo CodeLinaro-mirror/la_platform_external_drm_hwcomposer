@@ -14,26 +14,54 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
-
 #include "DrmDevice.h"
 
+#include <asm-generic/int-ll64.h>
+#include <asm-generic/mman-common.h>
+#include <drm/drm.h>
+#include <drm/drm_mode.h>
+#include <drm_fourcc.h>
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/types.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
+#include <algorithm>
+#include <cerrno>
 #include <cinttypes>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
-#include "drm/DrmAtomicStateManager.h"
+#include "backend/BackendManager.h"
+#include "bufferinfo/BufferInfo.h"
 #include "drm/DrmConnector.h"
+#include "drm/DrmCrtc.h"
+#include "drm/DrmEncoder.h"
+#include "drm/DrmFbImporter.h"
 #include "drm/DrmPlane.h"
+#include "drm/DrmProperty.h"
+#include "drm/DrmUnique.h"
 #include "drm/ResourceManager.h"
+#include "utils/fd.h"
 #include "utils/log.h"
 #include "utils/properties.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
+
+DrmDevice::~DrmDevice() {
+  if (GetFd() && drmIsMaster(*GetFd()) != 0) {
+    drmDropMaster(*GetFd());
+  }
+};
 
 auto DrmDevice::CreateInstance(std::string const &path,
                                ResourceManager *res_man, uint32_t index)
@@ -52,18 +80,24 @@ auto DrmDevice::CreateInstance(std::string const &path,
 }
 
 DrmDevice::DrmDevice(ResourceManager *res_man, uint32_t index)
-    : index_in_dev_array_(index), res_man_(res_man) {
-  drm_fb_importer_ = std::make_unique<DrmFbImporter>(*this);
+    : index_in_dev_array_(index),
+      res_man_(res_man),
+      external_displays_enabled_(true) {
+  drm_fb_importer_ = std::make_unique<DrmFbCachedImporter>(*this);
 }
 
+// NOLINTBEGIN(readability-function-cognitive-complexity)
 auto DrmDevice::Init(const char *path) -> int {
   /* TODO: Use drmOpenControl here instead */
+  // NOLINTNEXTLINE(misc-include-cleaner)
   fd_ = MakeSharedFd(open(path, O_RDWR | O_CLOEXEC));
   if (!fd_) {
     // NOLINTNEXTLINE(concurrency-mt-unsafe): Fixme
     ALOGE("Failed to open dri %s: %s", path, strerror(errno));
     return -ENODEV;
   }
+  atomic_commit_sink_ = BackendManager::GetInstance().CreateAtomicCommitSink(
+      GetName());
 
   int ret = drmSetClientCap(*GetFd(), DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1);
   if (ret != 0) {
@@ -84,6 +118,11 @@ auto DrmDevice::Init(const char *path) -> int {
   }
 #endif
 
+  if (res_man_->UseColorPipeline()) {
+    ret = drmSetClientCap(*GetFd(), DRM_CLIENT_CAP_PLANE_COLOR_PIPELINE, 1);
+    ALOGW_IF(ret != 0, "Failed to set color pipeline cap %d", ret);
+  }
+
   uint64_t cap_value = 0;
   if (drmGetCap(*GetFd(), DRM_CAP_ADDFB2_MODIFIERS, &cap_value) != 0) {
     ALOGW("drmGetCap failed. Fallback to no modifier support.");
@@ -99,11 +138,21 @@ auto DrmDevice::Init(const char *path) -> int {
                                                      cursor_height);
   }
 
-  drmSetMaster(*GetFd());
-  if (drmIsMaster(*GetFd()) == 0) {
-    ALOGE("DRM/KMS master access required");
-    return -EACCES;
+  // Repurpose this property. Rather than dropping master after init, don't
+  // bother acquiring master at all. drm master is not needed to probe the list
+  // of drm resources.
+  bool acquire_master = !Properties::DropDrmMasterAfterInit();
+  if (acquire_master) {
+    if (drmSetMaster(*GetFd()) != 0) {
+      ALOGE("Failed to set drm master %d", errno);
+    }
+    if (drmIsMaster(*GetFd()) == 0) {
+      ALOGE("DRM/KMS master access required");
+      return -EACCES;
+    }
   }
+
+  external_displays_enabled_ = Properties::EnableExternalDisplays();
 
   auto res = MakeDrmModeResUnique(*GetFd());
   if (!res) {
@@ -142,8 +191,10 @@ auto DrmDevice::Init(const char *path) -> int {
 
     if (conn->IsWriteback()) {
       writeback_connectors_.emplace_back(std::move(conn));
-    } else {
+    } else if (IsConnectorAllowed(*conn)) {
       connectors_.emplace_back(std::move(conn));
+    } else {
+      ignored_connectors_.emplace_back(std::move(conn));
     }
   }
 
@@ -164,10 +215,15 @@ auto DrmDevice::Init(const char *path) -> int {
 
   return 0;
 }
+// NOLINTEND(readability-function-cognitive-complexity)
 
-auto DrmDevice::RegisterUserPropertyBlob(void *data, size_t length) const
+auto DrmDevice::IsConnectorAllowed(DrmConnector &conn) const -> bool {
+  return !conn.IsExternal() || external_displays_enabled_;
+}
+
+auto DrmDevice::RegisterUserPropertyBlob(const void *data, size_t length) const
     -> DrmModeUserPropertyBlobUnique {
-  struct drm_mode_create_blob create_blob {};
+  struct drm_mode_create_blob create_blob{};
   create_blob.length = length;
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-cstyle-cast)
   create_blob.data = (__u64)data;
@@ -191,6 +247,26 @@ auto DrmDevice::RegisterUserPropertyBlob(void *data, size_t length) const
         // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
         delete it;
       });
+}
+
+DrmCrtc *DrmDevice::FindCrtcById(uint32_t id) const {
+  for (const auto &crtc : crtcs_) {
+    if (crtc->GetId() == id) {
+      return crtc.get();
+    }
+  };
+
+  return nullptr;
+}
+
+DrmEncoder *DrmDevice::FindEncoderById(uint32_t id) const {
+  for (const auto &enc : encoders_) {
+    if (enc->GetId() == id) {
+      return enc.get();
+    }
+  };
+
+  return nullptr;
 }
 
 int DrmDevice::GetProperty(uint32_t obj_id, uint32_t obj_type,
@@ -232,6 +308,7 @@ std::string DrmDevice::GetName() const {
 }
 
 auto DrmDevice::IsKMSDev(const char *path) -> bool {
+  // NOLINTNEXTLINE(misc-include-cleaner)
   auto fd = MakeUniqueFd(open(path, O_RDWR | O_CLOEXEC));
   if (!fd) {
     return false;
@@ -253,36 +330,44 @@ auto DrmDevice::GetConnectors()
   return connectors_;
 }
 
-auto DrmDevice::RefreshConnectors() -> void {
+auto DrmDevice::RefreshConnectors()
+    -> std::vector<std::unique_ptr<DrmConnector>> {
+  std::vector<std::unique_ptr<DrmConnector>> stale_connectors;
+
   auto res = MakeDrmModeResUnique(*GetFd());
   if (!res) {
     ALOGE("Failed to get DrmDevice resources");
-    return;
+    return stale_connectors;
   }
 
-  // Remove the stale connectors present in connectors_ but not in DRM resources
+  // Remove stale connectors (present in connectors_ or ignored_connectors_ but
+  // not in DRM resources) and transfer their ownership to the returned vector.
   std::set<uint32_t> conn_ids_present;
-  for (auto it = begin(connectors_); it != end(connectors_);) {
-    auto stale = true;
-    for (int i = 0; i < res->count_connectors; ++i) {
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-      if (it->get()->GetId() == res->connectors[i]) {
-        stale = false;
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-        conn_ids_present.insert(res->connectors[i]);
-        break;
-      }
+  auto remove_stale = [&](std::vector<std::unique_ptr<DrmConnector>> &conns,
+                          bool is_ignored) {
+    auto stale_it = std::
+        stable_partition(conns.begin(), conns.end(), [&](const auto &conn) {
+          auto *first = res->connectors;
+          auto *last = std::next(res->connectors, res->count_connectors);
+          if (std::find(first, last, conn->GetId()) != last) {
+            conn_ids_present.insert(conn->GetId());
+            return true;
+          }
+          return false;
+        });
+
+    if (!is_ignored) {
+      std::move(stale_it, conns.end(), std::back_inserter(stale_connectors));
     }
-    if (stale && it->get()->GetPipeline() == nullptr) {
-      it = connectors_.erase(it);
-    } else {
-      ALOGE_IF(stale, "Stale connector %d %s has pipeline attached",
-               it->get()->GetId(), it->get()->GetName().c_str());
-      ++it;
-    }
-  }
+
+    conns.erase(stale_it, conns.end());
+  };
+
+  remove_stale(connectors_, false);
+  remove_stale(ignored_connectors_, true);
 
   // Add new connectors in DRM resources that are not present in connectors_
+  // or ignored_connectors_
   for (int i = 0; i < res->count_connectors; ++i) {
     // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     if (conn_ids_present.count(res->connectors[i]) != 0) {
@@ -293,9 +378,53 @@ auto DrmDevice::RefreshConnectors() -> void {
     if (!conn) {
       continue;
     }
-    if (!conn->IsWriteback()) {
-      connectors_.emplace_back(std::move(conn));
+    if (conn->IsWriteback()) {
+      continue;
     }
+
+    if (IsConnectorAllowed(*conn)) {
+      connectors_.emplace_back(std::move(conn));
+    } else {
+      ignored_connectors_.emplace_back(std::move(conn));
+    }
+  }
+
+  return stale_connectors;
+}
+
+auto DrmDevice::ResetConnectorsAndCrtcs() -> void {
+  auto pset = MakeDrmModeAtomicReqUnique();
+  if (!pset) {
+    ALOGE("Failed to allocate property set");
+    return;
+  }
+  for (const auto &conn : connectors_) {
+    if (!conn->GetCrtcIdProperty().AtomicSet(*pset.get(), 0)) {
+      ALOGE("Failed to Set Crtc Id Prop to Null for Conn = %d", conn->GetId());
+      return;
+    }
+  }
+  for (const auto &conn : ignored_connectors_) {
+    if (!conn->GetCrtcIdProperty().AtomicSet(*pset.get(), 0)) {
+      ALOGE("Failed to Set Crtc Id Prop to Null for Ignored Conn = %d",
+            conn->GetId());
+      return;
+    }
+  }
+  for (const auto &crtc : crtcs_) {
+    if (!crtc->GetModeProperty().AtomicSet(*pset.get(), 0) ||
+        !crtc->GetActiveProperty().AtomicSet(*pset.get(), 0)) {
+      ALOGE(
+          "Failed to set Mode Property or Active Property to Null for CRTC = "
+          "%d",
+          crtc->GetId());
+      return;
+    }
+  }
+  auto err = drmModeAtomicCommit(*GetFd(), pset.get(),
+                                 DRM_MODE_ATOMIC_ALLOW_MODESET, this);
+  if (err != 0) {
+    ALOGE("Failed to commit pset ret=%d", err);
   }
 }
 
@@ -353,7 +482,7 @@ auto DrmDevice::CreateBufferForModeset(uint32_t width, uint32_t height)
       .prime_fds = {-1, -1, -1, -1},
       .modifiers = {DRM_FORMAT_MOD_NONE},
 
-      .color_space = BufferColorSpace::kUndefined,
+      .color_encoding = BufferColorEncoding::kUndefined,
       .sample_range = BufferSampleRange::kUndefined,
       .blend_mode = BufferBlendMode::kNone,
 
@@ -366,6 +495,7 @@ auto DrmDevice::CreateBufferForModeset(uint32_t width, uint32_t height)
     goto done;
   }
 
+  // NOLINTNEXTLINE(misc-include-cleaner)
   ptr = mmap(nullptr, create.size, PROT_READ | PROT_WRITE, MAP_SHARED, *fd_,
              (off_t)map.offset);
   if (ptr == MAP_FAILED) {
@@ -401,4 +531,4 @@ done:
 }
 // NOLINTEND(cppcoreguidelines-avoid-goto)
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

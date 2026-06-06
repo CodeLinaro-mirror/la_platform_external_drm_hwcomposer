@@ -16,20 +16,26 @@
 
 #pragma once
 
+#include <asm-generic/poll.h>
+#include <linux/eventfd.h>
 #include <linux/netlink.h>
 #include <poll.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
+#include <sys/types.h>
+#include <unistd.h>
 
 #include <cerrno>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
-#include "fd.h"
-#include "log.h"
+#include "utils/fd.h"
+#include "utils/log.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
 class UEvent {
  public:
@@ -143,4 +149,4 @@ class UEvent {
   UniqueFd stop_event_fd_;
 };
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

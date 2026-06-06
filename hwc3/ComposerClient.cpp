@@ -14,58 +14,112 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
 #define ATRACE_TAG (ATRACE_TAG_GRAPHICS | ATRACE_TAG_HAL)
 
 #include "ComposerClient.h"
 
-#include <cinttypes>
-#include <cmath>
-#include <memory>
-#include <unordered_map>
-#include <vector>
-
+#include <aidl/android/hardware/graphics/common/BlendMode.h>
+#include <aidl/android/hardware/graphics/common/Dataspace.h>
+#include <aidl/android/hardware/graphics/common/FRect.h>
+#include <aidl/android/hardware/graphics/common/HdrConversionStrategy.h>
+#include <aidl/android/hardware/graphics/common/PixelFormat.h>
 #include <aidl/android/hardware/graphics/common/Transform.h>
+#include <aidl/android/hardware/graphics/composer3/BnComposerClient.h>
 #include <aidl/android/hardware/graphics/composer3/ClientTarget.h>
+#include <aidl/android/hardware/graphics/composer3/CommandResultPayload.h>
 #include <aidl/android/hardware/graphics/composer3/Composition.h>
-#include <aidl/android/hardware/graphics/composer3/DisplayRequest.h>
+#include <aidl/android/hardware/graphics/composer3/ContentType.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayAttribute.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayBrightness.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayCapability.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayConnectionType.h>
+#include <aidl/android/hardware/graphics/composer3/FormatColorComponent.h>
 #include <aidl/android/hardware/graphics/composer3/IComposerClient.h>
-#include <aidl/android/hardware/graphics/composer3/Luts.h>
-#include <aidl/android/hardware/graphics/composer3/OutputType.h>
+#include <aidl/android/hardware/graphics/composer3/LayerBrightness.h>
+#include <aidl/android/hardware/graphics/composer3/LayerCommand.h>
+#include <aidl/android/hardware/graphics/composer3/LayerLifecycleBatchCommandType.h>
+#include <aidl/android/hardware/graphics/composer3/ParcelableBlendMode.h>
+#include <aidl/android/hardware/graphics/composer3/ParcelableComposition.h>
+#include <aidl/android/hardware/graphics/composer3/ParcelableDataspace.h>
+#include <aidl/android/hardware/graphics/composer3/ParcelableTransform.h>
+#include <aidl/android/hardware/graphics/composer3/PerFrameMetadataKey.h>
+#include <aidl/android/hardware/graphics/composer3/PlaneAlpha.h>
 #include <aidl/android/hardware/graphics/composer3/PowerMode.h>
 #include <aidl/android/hardware/graphics/composer3/PresentOrValidate.h>
 #include <aidl/android/hardware/graphics/composer3/RenderIntent.h>
+#include <aidl/android/hardware/graphics/composer3/ZOrder.h>
 #include <aidlcommonsupport/NativeHandle.h>
-#include <android-base/logging.h>
+#include <android-base/unique_fd.h>
 #include <android/binder_auto_utils.h>
 #include <android/binder_ibinder_platform.h>
 #include <cutils/native_handle.h>
+#include <cutils/trace.h>
 #include <ui/GraphicBufferMapper.h>
+#include <utils/Errors.h>
+#include <utils/Trace.h>
 
+#if __ANDROID_API__ >= 36
+#include <aidl/android/hardware/drm/HdcpLevel.h>
+#include <aidl/android/hardware/graphics/composer3/OutputType.h>
+#endif
+
+#include <algorithm>
+#include <array>
+#include <cinttypes>
+#include <cmath>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <sstream>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "backend/BackendManager.h"
 #include "bufferinfo/BufferInfo.h"
+#include "bufferinfo/BufferInfoGetter.h"
+#include "bufferinfo/GrallocBufferCache.h"
 #include "compositor/DisplayInfo.h"
+#include "compositor/LayerData.h"
+#include "drm/DrmDevice.h"
+#include "drm/DrmDisplayPipeline.h"
+#include "drm/DrmFbImporter.h"
 #include "hwc/HwcDisplay.h"
 #include "hwc/HwcDisplayConfigs.h"
 #include "hwc/HwcLayer.h"
+#include "hwc3/CommandResultWriter.h"
 #include "hwc3/DrmHwcThree.h"
 #include "hwc3/Utils.h"
 #include "stats/CompositionStatsAtomReporter.h"
-#include "stats/CompositionStatsPoller.h"
+#include "stats/CountActiveDisplaysReporter.h"
+#include "stats/StatsPoller.h"
+#include "utils/fd.h"
+#include "utils/log.h"
+#include "utils/properties.h"
 
-using ::android::CompositionStatsAtomReporter;
-using ::android::CompositionStatsPoller;
-using ::android::DamageInfo;
-using ::android::DisplayHandle;
-using ::android::DstRectInfo;
-using ::android::HwcDisplay;
-using ::android::HwcDisplayConfig;
-using ::android::HwcLayer;
-using ::android::IRect;
-using ::android::LayerTransform;
-using ::android::SrcRectInfo;
+using ::android::drm_hwcomposer::BackendManager;
+using ::android::drm_hwcomposer::BufferBlendMode;
+using ::android::drm_hwcomposer::BufferColorEncoding;
+using ::android::drm_hwcomposer::BufferSampleRange;
+using ::android::drm_hwcomposer::Colorspace;
+using ::android::drm_hwcomposer::CompositionType;
+using ::android::drm_hwcomposer::DamageInfo;
+using ::android::drm_hwcomposer::DisplayHandle;
+using ::android::drm_hwcomposer::DstRectInfo;
+using ::android::drm_hwcomposer::GrallocBufferCache;
+using ::android::drm_hwcomposer::HwcDisplay;
+using ::android::drm_hwcomposer::HwcDisplayConfig;
+using ::android::drm_hwcomposer::HwcLayer;
+using ::android::drm_hwcomposer::IRect;
+using ::android::drm_hwcomposer::LayerTransform;
+using ::android::drm_hwcomposer::PanelOrientation;
+using ::android::drm_hwcomposer::SrcRectInfo;
+using ::android::drm_hwcomposer::StatsPoller;
+using ::android::drm_hwcomposer::TransferFunction;
 
-using HwcOutputType = ::android::OutputType;
 #if __ANDROID_API__ >= 36
+using HwcOutputType = ::android::drm_hwcomposer::OutputType;
 using AidlOutputType = aidl::android::hardware::graphics::composer3::OutputType;
 #endif
 
@@ -95,36 +149,70 @@ std::optional<BufferBlendMode> AidlToBlendMode(
   }
 }
 
-std::optional<BufferColorSpace> AidlToColorSpace(
-    const common::Dataspace& dataspace) {
+std::optional<Colorspace> AidlToColorspace(const common::Dataspace& dataspace) {
   int32_t standard = static_cast<int32_t>(dataspace) &
                      static_cast<int32_t>(common::Dataspace::STANDARD_MASK);
   switch (standard) {
     case static_cast<int32_t>(common::Dataspace::STANDARD_BT709):
-      return BufferColorSpace::kItuRec709;
+      return Colorspace::kBt709Ycc;
     case static_cast<int32_t>(common::Dataspace::STANDARD_BT601_625):
     case static_cast<int32_t>(common::Dataspace::STANDARD_BT601_625_UNADJUSTED):
     case static_cast<int32_t>(common::Dataspace::STANDARD_BT601_525):
     case static_cast<int32_t>(common::Dataspace::STANDARD_BT601_525_UNADJUSTED):
-      return BufferColorSpace::kItuRec601;
+      return Colorspace::kBt601Ycc;
+    case static_cast<int32_t>(common::Dataspace::STANDARD_DCI_P3):
+      return Colorspace::kDciP3RgbD65;
     case static_cast<int32_t>(common::Dataspace::STANDARD_BT2020):
     case static_cast<int32_t>(
         common::Dataspace::STANDARD_BT2020_CONSTANT_LUMINANCE):
-      return BufferColorSpace::kItuRec2020;
+      return Colorspace::kBt2020Rgb;
     case static_cast<int32_t>(common::Dataspace::UNKNOWN):
-      return BufferColorSpace::kUndefined;
+      return Colorspace::kDefault;
     default:
       ALOGE("Unsupported standard: %d", standard);
       return std::nullopt;
   }
 }
 
-std::optional<BufferColorSpace> AidlToColorSpace(
+std::optional<Colorspace> AidlToColorspace(
     const std::optional<ParcelableDataspace>& dataspace) {
   if (!dataspace) {
     return std::nullopt;
   }
-  return AidlToColorSpace(dataspace->dataspace);
+  return AidlToColorspace(dataspace->dataspace);
+}
+
+std::optional<BufferColorEncoding> AidlToColorEncoding(
+    const common::Dataspace& dataspace) {
+  int32_t standard = static_cast<int32_t>(dataspace) &
+                     static_cast<int32_t>(common::Dataspace::STANDARD_MASK);
+  switch (standard) {
+    case static_cast<int32_t>(common::Dataspace::STANDARD_BT709):
+      return BufferColorEncoding::kItuRec709;
+    case static_cast<int32_t>(common::Dataspace::STANDARD_BT601_625):
+    case static_cast<int32_t>(common::Dataspace::STANDARD_BT601_625_UNADJUSTED):
+    case static_cast<int32_t>(common::Dataspace::STANDARD_BT601_525):
+    case static_cast<int32_t>(common::Dataspace::STANDARD_BT601_525_UNADJUSTED):
+      return BufferColorEncoding::kItuRec601;
+    case static_cast<int32_t>(common::Dataspace::STANDARD_BT2020):
+    case static_cast<int32_t>(
+        common::Dataspace::STANDARD_BT2020_CONSTANT_LUMINANCE):
+      return BufferColorEncoding::kItuRec2020;
+    case static_cast<int32_t>(common::Dataspace::STANDARD_DCI_P3):
+    case static_cast<int32_t>(common::Dataspace::UNKNOWN):
+      return BufferColorEncoding::kUndefined;
+    default:
+      ALOGE("Unsupported standard: %d", standard);
+      return std::nullopt;
+  }
+}
+
+std::optional<BufferColorEncoding> AidlToColorEncoding(
+    const std::optional<ParcelableDataspace>& dataspace) {
+  if (!dataspace) {
+    return std::nullopt;
+  }
+  return AidlToColorEncoding(dataspace->dataspace);
 }
 
 std::optional<BufferSampleRange> AidlToSampleRange(
@@ -150,6 +238,36 @@ std::optional<BufferSampleRange> AidlToSampleRange(
     return std::nullopt;
   }
   return AidlToSampleRange(dataspace->dataspace);
+}
+
+std::optional<TransferFunction> AidlToTransferFunc(
+    const common::Dataspace& dataspace) {
+  int32_t transfer_func = static_cast<int32_t>(dataspace) &
+                          static_cast<int32_t>(
+                              common::Dataspace::TRANSFER_MASK);
+  switch (transfer_func) {
+    case static_cast<int32_t>(common::Dataspace::TRANSFER_ST2084):
+      return TransferFunction::kPq;
+    case static_cast<int32_t>(common::Dataspace::TRANSFER_HLG):
+      return TransferFunction::kHlg;
+    case static_cast<int32_t>(common::Dataspace::TRANSFER_SRGB):
+      return TransferFunction::kSrgb;
+    case static_cast<int32_t>(common::Dataspace::TRANSFER_SMPTE_170M):
+      return TransferFunction::kSmpte170M;
+    case static_cast<int32_t>(common::Dataspace::TRANSFER_UNSPECIFIED):
+      return TransferFunction::kUnknown;
+    default:
+      ALOGE("Unsupported transfer function: %d", transfer_func);
+      return std::nullopt;
+  }
+}
+
+std::optional<TransferFunction> AidlToTransferFunc(
+    const std::optional<ParcelableDataspace>& dataspace) {
+  if (!dataspace) {
+    return std::nullopt;
+  }
+  return AidlToTransferFunc(dataspace->dataspace);
 }
 
 std::optional<int64_t> AidlToPresentTimeNs(
@@ -212,13 +330,14 @@ std::optional<std::array<float, kCtmSize>> AidlToColorTransformMatrix(
     return std::nullopt;
   }
 
-  std::array<float, kCtmSize> color_transform_matrix = kIdentityMatrix;
+  std::array<float, kCtmSize>
+      color_transform_matrix = ::android::drm_hwcomposer::kIdentityMatrix;
   std::copy(aidl_color_transform_matrix->begin(),
             aidl_color_transform_matrix->end(), color_transform_matrix.begin());
   return color_transform_matrix;
 }
 
-std::optional<HwcLayer::CompositionType> AidlToCompositionType(
+std::optional<CompositionType> AidlToCompositionType(
     const std::optional<ParcelableComposition> composition) {
   if (!composition) {
     return std::nullopt;
@@ -226,15 +345,15 @@ std::optional<HwcLayer::CompositionType> AidlToCompositionType(
 
   switch (composition->composition) {
     case Composition::INVALID:
-      return HwcLayer::CompositionType::kInvalid;
+      return CompositionType::kInvalid;
     case Composition::CLIENT:
-      return HwcLayer::CompositionType::kClient;
+      return CompositionType::kClient;
     case Composition::DEVICE:
-      return HwcLayer::CompositionType::kDevice;
+      return CompositionType::kDevice;
     case Composition::SOLID_COLOR:
-      return HwcLayer::CompositionType::kSolidColor;
+      return CompositionType::kSolidColor;
     case Composition::CURSOR:
-      return HwcLayer::CompositionType::kCursor;
+      return CompositionType::kCursor;
 
     // Unsupported composition types.
     case Composition::DISPLAY_DECORATION:
@@ -371,117 +490,38 @@ std::optional<DamageInfo> AidlToDamage(
   return std::make_optional(damage_info);
 }
 
+struct NativeHandleDeleter {
+  void operator()(const native_handle_t* h) const {
+    if (h != nullptr) {
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+      native_handle_delete(const_cast<native_handle_t*>(h));
+    }
+  }
+};
+
 }  // namespace
 
-class Hwc3BufferHandle : public PrimeFdsSharedBase {
- public:
-  static auto Create(buffer_handle_t handle)
-      -> std::shared_ptr<Hwc3BufferHandle> {
-    auto hwc3 = std::shared_ptr<Hwc3BufferHandle>(new Hwc3BufferHandle());
-
-    auto result = ::android::GraphicBufferMapper::get()
-        .importBufferNoValidate(handle, &hwc3->imported_handle_);
-
-    if (result != ::android::NO_ERROR) {
-      ALOGE("Failed to import buffer handle: %d", result);
-      return nullptr;
-    }
-
-    return hwc3;
+static auto ImportFb(HwcDisplay* display,
+                     ::android::drm_hwcomposer::BufferInfo& bi)
+    -> std::shared_ptr<::android::drm_hwcomposer::DrmFbIdHandle> {
+  if (display->IsInHeadlessMode()) {
+    return nullptr;
   }
+  return display->GetPipe().importer->GetOrCreateFbId(&bi);
+}
 
-  auto GetHandle() const -> buffer_handle_t {
-    return imported_handle_;
-  }
-
-  ~Hwc3BufferHandle() override {
-    ::android::GraphicBufferMapper::get().freeBuffer(imported_handle_);
-  }
-
- private:
-  Hwc3BufferHandle() = default;
-  buffer_handle_t imported_handle_{};
-};
-
-class Hwc3Layer : public ::android::FrontendLayerBase {
- public:
-  auto HandleNextBuffer(std::optional<buffer_handle_t> raw_handle,
-                        ::android::SharedFd fence_fd, int32_t slot_id)
-      -> std::optional<HwcLayer::LayerProperties> {
-    HwcLayer::LayerProperties lp;
-    if (!raw_handle && slots_.count(slot_id) != 0) {
-      lp.active_slot = {
-          .slot_id = slot_id,
-          .fence = std::move(fence_fd),
-      };
-
-      return lp;
-    }
-
-    if (!raw_handle) {
-      ALOGE("Buffer handle is nullopt but slot was not cached.");
-      return std::nullopt;
-    }
-
-    auto hwc3 = Hwc3BufferHandle::Create(*raw_handle);
-    if (!hwc3) {
-      return std::nullopt;
-    }
-
-    auto bi = ::android::BufferInfoGetter::GetInstance()->GetBoInfo(
-        hwc3->GetHandle());
-    if (bi) {
-      bi->fds_shared = hwc3;
-
-      lp.slot_buffer = {
-          .slot_id = slot_id,
-          .bi = bi,
-      };
-    }
-
-    lp.active_slot = {
-        .slot_id = slot_id,
-        .fence = std::move(fence_fd),
-    };
-
-    slots_[slot_id] = hwc3;
-
-    return lp;
-  }
-
-  [[maybe_unused]]
-  auto HandleClearSlot(int32_t slot_id)
-      -> std::optional<HwcLayer::LayerProperties> {
-    if (slots_.count(slot_id) == 0) {
-      return std::nullopt;
-    }
-
-    slots_.erase(slot_id);
-
-    auto lp = HwcLayer::LayerProperties{};
-    lp.slot_buffer = {
-        .slot_id = slot_id,
-        .bi = std::nullopt,
-    };
-
-    return lp;
-  }
-
-  void ClearSlots() {
-    slots_.clear();
-  }
-
- private:
-  std::map<int32_t /*slot*/, std::shared_ptr<Hwc3BufferHandle>> slots_;
-};
-
-static auto GetHwc3Layer(HwcLayer& layer) -> std::shared_ptr<Hwc3Layer> {
+static auto GetBufferCache(HwcDisplay* parent, HwcLayer& layer)
+    -> std::shared_ptr<GrallocBufferCache> {
   auto frontend_private_data = layer.GetFrontendPrivateData();
   if (!frontend_private_data) {
-    frontend_private_data = std::make_shared<Hwc3Layer>();
+    frontend_private_data = std::make_shared<GrallocBufferCache>(
+        [parent](auto& bi)
+            -> std::shared_ptr<::android::drm_hwcomposer::DrmFbIdHandle> {
+          return ImportFb(parent, bi);
+        });
     layer.SetFrontendPrivateData(frontend_private_data);
   }
-  return std::static_pointer_cast<Hwc3Layer>(frontend_private_data);
+  return std::static_pointer_cast<GrallocBufferCache>(frontend_private_data);
 }
 
 ComposerClient::ComposerClient() {
@@ -492,11 +532,14 @@ void ComposerClient::Init() {
   DEBUG_FUNC();
   hwc_ = std::make_unique<DrmHwcThree>();
 
-  auto reporter = CompositionStatsAtomReporter::Create();
-  if (reporter) {
-    stats_poller_ = std::make_unique<CompositionStatsPoller>(std::move(
-                                                                 reporter),
-                                                             hwc_.get());
+  auto composition_reporter = ::android::drm_hwcomposer::
+      CompositionStatsAtomReporter::Create();
+  auto count_active_displays_reporter = ::android::drm_hwcomposer::
+      CountActiveDisplaysReporter::Create();
+  if (composition_reporter && count_active_displays_reporter) {
+    stats_poller_ = std::make_unique<
+        StatsPoller>(std::move(composition_reporter),
+                     std::move(count_active_displays_reporter), hwc_.get());
   }
 }
 
@@ -508,7 +551,7 @@ ComposerClient::~ComposerClient() {
     hwc_->DeinitDisplays();
     hwc_.reset();
   }
-  LOG(DEBUG) << "removed composer client";
+  ALOGD("removed composer client");
 }
 
 ndk::ScopedAStatus ComposerClient::createLayer(int64_t display_handle,
@@ -583,7 +626,7 @@ ndk::ScopedAStatus ComposerClient::destroyVirtualDisplay(
   return ndk::ScopedAStatus::ok();
 }
 
-::android::HwcDisplay* ComposerClient::GetDisplay(int64_t display_handle) {
+HwcDisplay* ComposerClient::GetDisplay(int64_t display_handle) {
   return hwc_->GetDisplay(static_cast<DisplayHandle>(display_handle));
 }
 
@@ -617,6 +660,13 @@ void ComposerClient::DispatchLayerCommand(int64_t display_handle,
     return;
   }
 
+  if (command.luts) {
+    ALOGI("setLayerLuts unsupported: display=%lld layer=%lld",
+          (long long)display_handle, (long long)command.layer);
+    cmd_result_writer_->AddError(hwc3::Error::kUnsupported);
+    return;
+  }
+
   // If the requested composition type is not supported, the HWC should return
   // an error and not process any further commands.
   if (!IsSupportedCompositionType(command.composition)) {
@@ -633,45 +683,45 @@ void ComposerClient::DispatchLayerCommand(int64_t display_handle,
 
   /* https://source.android.com/docs/core/graphics/reduce-consumption */
   if (command.bufferSlotsToClear) {
-    auto hwc3_layer = GetHwc3Layer(*layer);
+    auto buffer_cache = GetBufferCache(display, *layer);
     for (const auto& slot : *command.bufferSlotsToClear) {
-      auto lp = hwc3_layer->HandleClearSlot(slot);
-      if (!lp) {
-        cmd_result_writer_->AddError(hwc3::Error::kBadLayer);
-        return;
-      }
-
-      layer->SetLayerProperties(lp.value());
+      buffer_cache->ClearSlot(slot);
     }
   }
 
   HwcLayer::LayerProperties properties;
   if (command.buffer) {
-    auto hwc3_layer = GetHwc3Layer(*layer);
-    std::optional<buffer_handle_t> buffer_handle = std::nullopt;
+    auto buffer_cache = GetBufferCache(display, *layer);
+    std::unique_ptr<const native_handle_t, NativeHandleDeleter> buffer_handle;
     if (command.buffer->handle) {
-      buffer_handle = ::android::makeFromAidl(*command.buffer->handle);
+      buffer_handle.reset(::android::makeFromAidl(*command.buffer->handle));
     }
 
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
     auto fence = const_cast<::ndk::ScopedFileDescriptor&>(command.buffer->fence)
                      .release();
 
-    auto lp = hwc3_layer->HandleNextBuffer(buffer_handle,
-                                           ::android::MakeSharedFd(fence),
-                                           command.buffer->slot);
+    auto lp = buffer_cache
+                  ->HandleNextBuffer(buffer_handle ? std::make_optional(
+                                                         buffer_handle.get())
+                                                   : std::nullopt,
+                                     ::android::drm_hwcomposer::MakeSharedFd(
+                                         fence),
+                                     command.buffer->slot);
 
     if (!lp) {
       cmd_result_writer_->AddError(hwc3::Error::kBadLayer);
       return;
     }
 
-    properties = lp.value();
+    properties.buffer = lp;
   }
 
   properties.blend_mode = AidlToBlendMode(command.blendMode);
-  properties.color_space = AidlToColorSpace(command.dataspace);
+  properties.colorspace = AidlToColorspace(command.dataspace);
+  properties.color_encoding = AidlToColorEncoding(command.dataspace);
   properties.sample_range = AidlToSampleRange(command.dataspace);
+  properties.transfer_func = AidlToTransferFunc(command.dataspace);
   properties.composition_type = AidlToCompositionType(command.composition);
   properties.display_frame = AidlToDstRect(command.displayFrame);
   properties.alpha = AidlToAlpha(command.planeAlpha);
@@ -679,6 +729,10 @@ void ComposerClient::DispatchLayerCommand(int64_t display_handle,
   properties.transform = AidlToLayerTransform(command.transform);
   properties.z_order = AidlToZOrder(command.z);
   properties.damage = AidlToDamage(command.damage);
+  properties.brightness = command.brightness.has_value()
+                              ? std::make_optional(
+                                    command.brightness->brightness)
+                              : std::nullopt;
 
   layer->SetLayerProperties(properties);
 
@@ -700,7 +754,10 @@ void ComposerClient::DispatchLayerCommand(int64_t display_handle,
   // TODO: Layer color.
 }
 
+// NOLINTBEGIN(readability-function-cognitive-complexity)
 void ComposerClient::ExecuteDisplayCommand(const DisplayCommand& command) {
+  ATRACE_CALL();
+
   const int64_t display_handle = command.display;
   HwcDisplay* display = hwc_->GetDisplay(display_handle);
   if (display == nullptr) {
@@ -708,10 +765,40 @@ void ComposerClient::ExecuteDisplayCommand(const DisplayCommand& command) {
     return;
   }
 
-  if (command.brightness) {
-    // TODO: Implement support for display brightness.
-    cmd_result_writer_->AddError(hwc3::Error::kUnsupported);
-    return;
+  if (command.activeConfig) {
+    ::android::drm_hwcomposer::QueuedConfigTiming unusedTiming;
+    HwcDisplay::ConfigError
+        error = display->QueueConfig(command.activeConfig->configId,
+                                     ::android::drm_hwcomposer::
+                                         ResourceManager::GetTimeMonotonicNs(),
+                                     &unusedTiming);
+    if (error == HwcDisplay::kSeamlessNotAllowed) {
+      ALOGE_IF(command.activeConfig->seamlessRequired,
+               "Seamless modeset not possible with requested config=%d. "
+               "Falling "
+               "back to a blocking full modeset.",
+               command.activeConfig->configId);
+
+      error = display->SetConfig(command.activeConfig->configId);
+    }
+    if (error != HwcDisplay::ConfigError::kNone) {
+      ALOGE("Invalid desired mode: %d", static_cast<int32_t>(error));
+      switch (error) {
+        case HwcDisplay::ConfigError::kBadConfig:
+          cmd_result_writer_->AddError(hwc3::Error::kBadConfig);
+          break;
+        case HwcDisplay::ConfigError::kSeamlessNotAllowed:
+          cmd_result_writer_->AddError(hwc3::Error::kSeamlessNotAllowed);
+          break;
+        case HwcDisplay::ConfigError::kSeamlessNotPossible:
+          cmd_result_writer_->AddError(hwc3::Error::kSeamlessNotPossible);
+          break;
+        default:
+          cmd_result_writer_->AddError(hwc3::Error::kBadConfig);
+          break;
+      }
+      return;
+    }
   }
 
   hwc3::Error error = ValidateColorTransformMatrix(
@@ -728,6 +815,10 @@ void ComposerClient::ExecuteDisplayCommand(const DisplayCommand& command) {
 
   if (cmd_result_writer_->HasError()) {
     return;
+  }
+
+  if (command.brightness) {
+    ExecuteSetDisplayBrightness(command.display, *command.brightness);
   }
 
   if (command.clientTarget) {
@@ -748,20 +839,27 @@ void ComposerClient::ExecuteDisplayCommand(const DisplayCommand& command) {
 
   DisplayChanges changes{};
   if (command.validateDisplay || command.presentOrValidateDisplay) {
-    std::vector<HwcDisplay::ChangedLayer>
-        changed_layers = display->ValidateStagedComposition();
+    auto [changed_layers,
+          punch_out_layers] = display->ValidateStagedComposition();
     for (auto [layer_id, composition_type] : changed_layers) {
+      // Occluded layers are exposed as client composited to
+      // SurfaceFlinger, but dropped by drmhwc before committing.
+      if (composition_type == CompositionType::kDeviceOccluded) {
+        composition_type = CompositionType::kClient;
+      }
+
       changes.AddLayerCompositionChange(command.display, layer_id,
                                         static_cast<Composition>(
                                             composition_type));
+    }
+    for (auto layer_id : punch_out_layers) {
+      changes.AddLayerClearRequest(command.display, layer_id);
     }
     cmd_result_writer_->AddChanges(changes);
     auto hwc3_display = DrmHwcThree::GetHwc3Display(*display);
     hwc_->ClearMustValidateDisplay(display_handle);
     hwc3_display->desired_present_time = AidlToPresentTimeNs(
         command.expectedPresentTime);
-
-    // TODO: DisplayRequests are not implemented.
   }
 
   if (command.presentOrValidateDisplay) {
@@ -785,7 +883,7 @@ void ComposerClient::ExecuteDisplayCommand(const DisplayCommand& command) {
       return;
     }
 
-    ::android::SharedFd present_fence;
+    ::android::drm_hwcomposer::SharedFd present_fence;
     std::vector<HwcDisplay::ReleaseFence> release_fences;
     bool ret = display->PresentStagedComposition(hwc3_display
                                                      ->desired_present_time,
@@ -798,15 +896,18 @@ void ComposerClient::ExecuteDisplayCommand(const DisplayCommand& command) {
 
     using ::android::base::unique_fd;
     cmd_result_writer_->AddPresentFence(  //
-        display_handle, unique_fd(::android::DupFd(present_fence)));
+        display_handle,
+        unique_fd(::android::drm_hwcomposer::DupFd(present_fence)));
 
     std::unordered_map<int64_t, unique_fd> hal_release_fences;
     for (const auto& [layer_id, release_fence] : release_fences) {
-      hal_release_fences[layer_id] = unique_fd(::android::DupFd(release_fence));
+      hal_release_fences[layer_id] = unique_fd(
+          ::android::drm_hwcomposer::DupFd(release_fence));
     }
     cmd_result_writer_->AddReleaseFence(display_handle, hal_release_fences);
   }
 }
+// NOLINTEND(readability-function-cognitive-complexity)
 
 ndk::ScopedAStatus ComposerClient::executeCommands(
     const std::vector<DisplayCommand>& commands,
@@ -865,8 +966,9 @@ ndk::ScopedAStatus ComposerClient::getDataspaceSaturationMatrix(
   }
 
   matrix->clear();
-  matrix->insert(matrix->begin(), kIdentityMatrix.begin(),
-                 kIdentityMatrix.end());
+  matrix->insert(matrix->begin(),
+                 ::android::drm_hwcomposer::kIdentityMatrix.begin(),
+                 ::android::drm_hwcomposer::kIdentityMatrix.end());
 
   return ndk::ScopedAStatus::ok();
 }
@@ -925,14 +1027,18 @@ ndk::ScopedAStatus ComposerClient::getDisplayCapabilities(
     int64_t display_handle, std::vector<DisplayCapability>* caps) {
   DEBUG_FUNC();
   const std::unique_lock lock(hwc_->GetResMan().GetMainLock());
-  if (GetDisplay(display_handle) == nullptr) {
+  HwcDisplay* display = GetDisplay(display_handle);
+  if (display == nullptr) {
     return ToBinderStatus(hwc3::Error::kBadDisplay);
   }
 
   // Skip color transform altogether if device/drm cannot support it.
   if (hwc_->GetResMan().GetCtmHandling() ==
-      ::android::CtmHandling::kDrmOrIgnore) {
+      ::android::drm_hwcomposer::CtmHandling::kDrmOrIgnore) {
     caps->emplace_back(DisplayCapability::SKIP_CLIENT_COLOR_TRANSFORM);
+  }
+  if (display->HasBacklight()) {
+    caps->emplace_back(DisplayCapability::BRIGHTNESS);
   }
   return ndk::ScopedAStatus::ok();
 }
@@ -1071,7 +1177,8 @@ ndk::ScopedAStatus ComposerClient::getDisplayPhysicalOrientation(
       *orientation = common::Transform::ROT_90;
       break;
     default:
-      ALOGE("Unknown panel orientation value: %d", drm_orientation);
+      ALOGE("Unknown panel orientation value: %d",
+            static_cast<int>(drm_orientation));
       return ToBinderStatus(hwc3::Error::kBadDisplay);
   }
 
@@ -1147,16 +1254,18 @@ ndk::ScopedAStatus ComposerClient::getReadbackBufferFence(
     return ToBinderStatus(hwc3::Error::kUnsupported);
   }
 
-  ::android::SharedFd fence = display->GetWritebackBufferFence();
+  ::android::drm_hwcomposer::SharedFd fence = display
+                                                  ->GetWritebackBufferFence();
   display->SetWritebackEnabled(false);
-  display->GetWritebackLayer()->ClearSlots();
+
   if (!fence) {
     ALOGE("ComposerClient: Failed to get readback buffer fence");
-    return ToBinderStatus(hwc3::Error::kBadParameter);
+    return ToBinderStatus(hwc3::Error::kUnsupported);
   }
 
   if (fence && *fence >= 0) {
-    *acquire_fence = ndk::ScopedFileDescriptor(::android::DupFd(fence));
+    *acquire_fence = ndk::ScopedFileDescriptor(
+        ::android::drm_hwcomposer::DupFd(fence));
   }
 
   return ndk::ScopedAStatus::ok();
@@ -1219,7 +1328,8 @@ ndk::ScopedAStatus ComposerClient::setActiveConfig(int64_t display_handle,
 
   VsyncPeriodChangeTimeline timeline;
   VsyncPeriodChangeConstraints constraints = {
-      .desiredTimeNanos = ::android::ResourceManager::GetTimeMonotonicNs(),
+      .desiredTimeNanos = ::android::drm_hwcomposer::ResourceManager::
+          GetTimeMonotonicNs(),
       .seamlessRequired = false,
   };
   return setActiveConfigWithConstraints(display_handle, config, constraints,
@@ -1252,14 +1362,13 @@ ndk::ScopedAStatus ComposerClient::setActiveConfigWithConstraints(
    */
   if (!same_resolution) {
     auto& client_layer = display->GetClientLayer();
-    auto hwc3_layer = GetHwc3Layer(client_layer);
-    hwc3_layer->ClearSlots();
-    client_layer.ClearSlots();
+    auto buffer_cache = GetBufferCache(display, client_layer);
+    buffer_cache->ClearSlots();
   }
 
   // Always try to queue a seamless commit to reduce jank and flicker artifacts.
   // Fall-back to a full blocking commit otherwise.
-  QueuedConfigTiming timing{};
+  ::android::drm_hwcomposer::QueuedConfigTiming timing{};
   auto error = display->QueueConfig(config, constraints.desiredTimeNanos,
                                     &timing);
   if (error == HwcDisplay::kNone) {
@@ -1273,8 +1382,8 @@ ndk::ScopedAStatus ComposerClient::setActiveConfigWithConstraints(
              config);
 
     error = display->SetConfig(config);
-    timeline->newVsyncAppliedTimeNanos = ::android::ResourceManager::
-        GetTimeMonotonicNs();
+    timeline->newVsyncAppliedTimeNanos = ::android::drm_hwcomposer::
+        ResourceManager::GetTimeMonotonicNs();
     timeline->refreshRequired = false;
   }
 
@@ -1353,7 +1462,8 @@ ndk::ScopedAStatus ComposerClient::setColorMode(int64_t display_handle,
   if (intent != RenderIntent::COLORIMETRIC)
     return ToBinderStatus(hwc3::Error::kUnsupported);
 
-  display->SetColorMode(static_cast<::ColorMode>(mode));
+  display->SetColorMode(
+      static_cast<::android::drm_hwcomposer::ColorMode>(mode));
   return ToBinderStatus(hwc3::Error::kNone);
 }
 
@@ -1379,6 +1489,17 @@ ndk::ScopedAStatus ComposerClient::setDisplayedContentSamplingEnabled(
   return ToBinderStatus(hwc3::Error::kUnsupported);
 }
 
+static constexpr hwc3::Error DisplayToAidlError(HwcDisplay::Error err) {
+  switch (err) {
+    case HwcDisplay::Error::kNone:
+      return hwc3::Error::kNone;
+    case HwcDisplay::Error::kBadParameter:
+      return hwc3::Error::kBadParameter;
+    case HwcDisplay::Error::kUnsupported:
+      return hwc3::Error::kUnsupported;
+  }
+}
+
 ndk::ScopedAStatus ComposerClient::setPowerMode(int64_t display_handle,
                                                 PowerMode mode) {
   DEBUG_FUNC();
@@ -1390,22 +1511,29 @@ ndk::ScopedAStatus ComposerClient::setPowerMode(int64_t display_handle,
 
   // Only OFF and ON are supported. VTS requires checking for invalid enum
   // values.
-  switch (static_cast<int32_t>(mode)) {
-    case static_cast<int32_t>(PowerMode::OFF):
-    case static_cast<int32_t>(PowerMode::ON):
+  HwcDisplay::PowerMode hwc_mode = HwcDisplay::PowerMode::kOn;
+  switch (mode) {
+    case PowerMode::OFF:
+      hwc_mode = HwcDisplay::PowerMode::kOff;
       break;
-    case static_cast<int32_t>(PowerMode::DOZE):
-    case static_cast<int32_t>(PowerMode::DOZE_SUSPEND):
-    case static_cast<int32_t>(PowerMode::ON_SUSPEND):
-      return ToBinderStatus(hwc3::Error::kUnsupported);
+    case PowerMode::ON:
+      hwc_mode = HwcDisplay::PowerMode::kOn;
+      break;
+    case PowerMode::DOZE:
+      hwc_mode = HwcDisplay::PowerMode::kDoze;
+      break;
+    case PowerMode::DOZE_SUSPEND:
+      hwc_mode = HwcDisplay::PowerMode::kDozeSuspend;
+      break;
+    case PowerMode::ON_SUSPEND:
+      hwc_mode = HwcDisplay::PowerMode::kSuspend;
+      break;
     default:
       return ToBinderStatus(hwc3::Error::kBadParameter);
   }
 
-  if (!display->SetDisplayEnabled(mode == PowerMode::ON)) {
-    return ToBinderStatus(hwc3::Error::kBadParameter);
-  }
-  return ndk::ScopedAStatus::ok();
+  auto err = display->SetPowerMode(hwc_mode);
+  return ToBinderStatus(DisplayToAidlError(err));
 }
 
 ndk::ScopedAStatus ComposerClient::setReadbackBuffer(
@@ -1428,7 +1556,8 @@ ndk::ScopedAStatus ComposerClient::setReadbackBuffer(
     return ToBinderStatus(hwc3::Error::kUnsupported);
   }
 
-  buffer_handle_t raw_buffer = ::android::makeFromAidl(aidl_buffer);
+  std::unique_ptr<const native_handle_t, NativeHandleDeleter> raw_buffer(
+      ::android::makeFromAidl(aidl_buffer));
   if (raw_buffer == nullptr) {
     ALOGE("ComposerClient: Failed to convert AIDL handle to buffer_handle_t");
     return ToBinderStatus(hwc3::Error::kBadParameter);
@@ -1436,31 +1565,34 @@ ndk::ScopedAStatus ComposerClient::setReadbackBuffer(
 
   buffer_handle_t imported_handle = nullptr;
   auto result = ::android::GraphicBufferMapper::get()
-                    .importBufferNoValidate(raw_buffer, &imported_handle);
+                    .importBufferNoValidate(raw_buffer.get(), &imported_handle);
+
   if (result != ::android::OK) {
     ALOGE("ComposerClient: Failed to import readback buffer handle: %d",
           result);
     return ToBinderStatus(hwc3::Error::kBadParameter);
   }
-  HwcLayer::LayerProperties properties;
-  properties.slot_buffer = {
-      .slot_id = 0,
-      .bi = ::android::BufferInfoGetter::GetInstance()->GetBoInfo(
-          imported_handle),
-  };
-  ndk::ScopedFileDescriptor release_fence = ndk::ScopedFileDescriptor(
-      release_fence_in.get());
-  properties.active_slot = {
-      .slot_id = 0,
-      .fence = ::android::MakeSharedFd(release_fence.release()),
-  };
-  properties.blend_mode = BufferBlendMode::kNone;
 
   std::unique_ptr<HwcLayer>& writeback_layer = display->GetWritebackLayer();
   if (!writeback_layer) {
     ALOGE("HwcDisplay: Writeback layer not available");
     return ToBinderStatus(hwc3::Error::kBadParameter);
   }
+  HwcLayer::LayerProperties properties;
+  ndk::ScopedFileDescriptor release_fence = ndk::ScopedFileDescriptor(
+      release_fence_in.get());
+  properties.blend_mode = BufferBlendMode::kNone;
+  auto bi = ::android::drm_hwcomposer::BufferInfoGetter::GetInstance()
+                ->GetBoInfo(imported_handle);
+  if (bi == std::nullopt) {
+    ALOGE("Failed to get BufferInfo for readback buffer.");
+    return ToBinderStatus(hwc3::Error::kBadParameter);
+  }
+  properties.buffer = {
+      .bi = bi.value(),
+      .fb = ImportFb(display, *bi),
+      .fence = ::android::drm_hwcomposer::MakeSharedFd(release_fence.release()),
+  };
   writeback_layer->SetLayerProperties(properties);
 
   return ndk::ScopedAStatus::ok();
@@ -1535,30 +1667,84 @@ ndk::ScopedAStatus ComposerClient::notifyExpectedPresent(
 #if __ANDROID_API__ >= 36
 
 ndk::ScopedAStatus ComposerClient::startHdcpNegotiation(
-    int64_t /*display*/, const drm::HdcpLevels& /*levels*/) {
+    int64_t display_handle, const drm::HdcpLevels& levels) {
+  ndk::ScopedAStatus status;
+  HwcDisplay* display = GetDisplay(display_handle);
+  if (display == nullptr) {
+    status = ToBinderStatus(hwc3::Error::kBadDisplay);
+  } else {
+    status = ToBinderStatus(hwc3::Error::kBadParameter);
+    // Client can only request lazy HDCP activation/start
+    // TODO: Add HDCP terminate/stop request once client handles it
+    if (levels.connectedLevel != drm::HdcpLevel::HDCP_NONE &&
+        levels.connectedLevel != drm::HdcpLevel::HDCP_UNKNOWN) {
+      ALOGI("Requested to start HDCP for connected level : %d",
+            static_cast<int>(levels.connectedLevel));
+      if (display->StartHdcp()) {
+        status = ndk::ScopedAStatus::ok();
+      } else {
+        status = ToBinderStatus(hwc3::Error::kUnsupported);
+      }
+    }
+  }
+
+  if (!status.isOk()) {
+    // async call must report error via callback
+    hwc_->NotifyHdcpErrorToClient(display_handle);
+  }
+
+  return status;
+}
+
+ndk::ScopedAStatus ComposerClient::getMaxLayerPictureProfiles(int64_t /* display */,
+                                                              int32_t* /* max_profiles */) {
   return ToBinderStatus(hwc3::Error::kUnsupported);
 }
 
-ndk::ScopedAStatus ComposerClient::getMaxLayerPictureProfiles(int64_t,
-                                                              int32_t*) {
+ndk::ScopedAStatus ComposerClient::getLuts(int64_t /* display */,
+                                           const std::vector<Buffer>& /* buffers */,
+                                           std::vector<Luts>* /* out_luts */) {
   return ToBinderStatus(hwc3::Error::kUnsupported);
 }
 
-ndk::ScopedAStatus ComposerClient::getLuts(int64_t, const std::vector<Buffer>&,
-                                           std::vector<Luts>*) {
+ndk::ScopedAStatus ComposerClient::getDisplayKnownVsyncSample(
+    int64_t /* display */, VsyncSample* /* sample */) {
   return ToBinderStatus(hwc3::Error::kUnsupported);
 }
 
 #endif
 
 std::string ComposerClient::Dump() {
-  return hwc_->DumpState();
+  std::stringstream output;
+  output << hwc_->DumpState();
+  output << "\n- Backends\n";
+  auto dump = BackendManager::GetInstance().DumpBackends();
+  output << dump.value_or("N/A\n");
+  return output.str();
 }
 
 ::ndk::SpAIBinder ComposerClient::createBinder() {
   auto binder = BnComposerClient::createBinder();
   AIBinder_setInheritRt(binder.get(), true);
   return binder;
+}
+
+void ComposerClient::ExecuteSetDisplayBrightness(
+    int64_t display_handle, const DisplayBrightness& brightness) {
+  auto* display = GetDisplay(display_handle);
+  if (display == nullptr) {
+    cmd_result_writer_->AddError(hwc3::Error::kBadDisplay);
+    return;
+  }
+
+  if (!display->HasBacklight()) {
+    cmd_result_writer_->AddError(hwc3::Error::kUnsupported);
+    return;
+  }
+
+  if (!display->SetBrightness(brightness.brightness)) {
+    cmd_result_writer_->AddError(hwc3::Error::kBadParameter);
+  }
 }
 
 void ComposerClient::ExecuteSetDisplayClientTarget(
@@ -1570,22 +1756,26 @@ void ComposerClient::ExecuteSetDisplayClientTarget(
   }
 
   auto& client_layer = display->GetClientLayer();
-  auto hwc3layer = GetHwc3Layer(client_layer);
+  auto buffer_cache = GetBufferCache(display, client_layer);
 
-  std::optional<buffer_handle_t> raw_buffer = std::nullopt;
+  std::unique_ptr<const native_handle_t, NativeHandleDeleter> raw_buffer;
   if (command.buffer.handle) {
-    raw_buffer = ::android::makeFromAidl(*command.buffer.handle);
+    raw_buffer.reset(::android::makeFromAidl(*command.buffer.handle));
   }
 
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
   auto fence = const_cast<::ndk::ScopedFileDescriptor&>(command.buffer.fence)
                    .release();
 
-  auto properties = hwc3layer->HandleNextBuffer(raw_buffer,
-                                                ::android::MakeSharedFd(fence),
-                                                command.buffer.slot);
+  auto buffer = buffer_cache
+                    ->HandleNextBuffer(raw_buffer ? std::make_optional(
+                                                        raw_buffer.get())
+                                                  : std::nullopt,
+                                       ::android::drm_hwcomposer::MakeSharedFd(
+                                           fence),
+                                       command.buffer.slot);
 
-  if (!properties) {
+  if (!buffer) {
     ALOGE("Failed to import client target buffer.");
     /* Here, sending an error would be the natural way to do the thing.
      * But VTS checks for no error. Is it the VTS issue?
@@ -1593,11 +1783,14 @@ void ComposerClient::ExecuteSetDisplayClientTarget(
      */
     return;
   }
-
-  properties->color_space = AidlToColorSpace(command.dataspace);
-  properties->sample_range = AidlToSampleRange(command.dataspace);
-
-  client_layer.SetLayerProperties(properties.value());
+  HwcLayer::LayerProperties properties = {
+      .buffer = buffer,
+      .color_encoding = AidlToColorEncoding(command.dataspace),
+      .sample_range = AidlToSampleRange(command.dataspace),
+      .colorspace = AidlToColorspace(command.dataspace),
+      .transfer_func = AidlToTransferFunc(command.dataspace),
+  };
+  client_layer.SetLayerProperties(properties);
 }
 
 void ComposerClient::ExecuteSetDisplayOutputBuffer(int64_t display_handle,
@@ -1614,26 +1807,32 @@ void ComposerClient::ExecuteSetDisplayOutputBuffer(int64_t display_handle,
     return;
   }
 
-  auto hwc3layer = GetHwc3Layer(*writeback_layer);
+  auto buffer_cache = GetBufferCache(display, *writeback_layer);
 
-  std::optional<buffer_handle_t> raw_buffer = std::nullopt;
+  std::unique_ptr<const native_handle_t, NativeHandleDeleter> raw_buffer;
   if (buffer.handle) {
-    raw_buffer = ::android::makeFromAidl(*buffer.handle);
+    raw_buffer.reset(::android::makeFromAidl(*buffer.handle));
   }
 
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
   auto fence = const_cast<::ndk::ScopedFileDescriptor&>(buffer.fence).release();
 
-  auto properties = hwc3layer->HandleNextBuffer(raw_buffer,
-                                                ::android::MakeSharedFd(fence),
-                                                buffer.slot);
+  HwcLayer::LayerProperties properties = {
+      .buffer = buffer_cache
+                    ->HandleNextBuffer(raw_buffer ? std::make_optional(
+                                                        raw_buffer.get())
+                                                  : std::nullopt,
+                                       ::android::drm_hwcomposer::MakeSharedFd(
+                                           fence),
+                                       buffer.slot),
+  };
 
-  if (!properties) {
+  if (!properties.buffer) {
     cmd_result_writer_->AddError(hwc3::Error::kBadLayer);
     return;
   }
 
-  writeback_layer->SetLayerProperties(properties.value());
+  writeback_layer->SetLayerProperties(properties);
 }
 
 }  // namespace aidl::android::hardware::graphics::composer3::impl

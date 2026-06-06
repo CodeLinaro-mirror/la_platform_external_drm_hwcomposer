@@ -14,17 +14,31 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
-
 #include "DrmHwc.h"
 
+#include <algorithm>
 #include <cinttypes>
+#include <cmath>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
 
-#include "backend/Backend.h"
+#include "drm/DrmConnector.h"
+#include "drm/DrmDisplayPipeline.h"
+#include "hwc/HwcDisplay.h"
+#include "hwc/HwcDisplayConfigs.h"
+#include "stats/DisplayRefreshRatesChangedAtomReporter.h"
+#include "stats/Stats.h"
 #include "utils/log.h"
 #include "utils/properties.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
+
 namespace {
 // Helper functions for implementing dumpsys support.
 std::string DumpStats(const CompositionStats &stats) {
@@ -51,7 +65,8 @@ std::string DumpStats(const CompositionStats &stats) {
   return ss.str();
 }
 
-std::string DumpDisplayStats(HwcDisplay *display, const CompositionStats &stats,
+std::string DumpDisplayStats(const HwcDisplay *display,
+                             const CompositionStats &stats,
                              const CompositionStats &delta) {
   std::stringstream ss;
   ss << "- Display on: " << display->GetDisplayName() << "\n"
@@ -63,7 +78,11 @@ std::string DumpDisplayStats(HwcDisplay *display, const CompositionStats &stats,
 }
 }  // namespace
 
-DrmHwc::DrmHwc() : resource_manager_(this), dump_stats_tracker_(this) {};
+DrmHwc::DrmHwc()
+    : resource_manager_(this),
+      dump_stats_tracker_(this),
+      refresh_rates_reporter_(
+          DisplayRefreshRatesChangedAtomReporter::Create()) {};
 
 /* Must be called after every display attach/detach cycle */
 void DrmHwc::FinalizeDisplayBinding() {
@@ -163,6 +182,31 @@ void DrmHwc::NotifyDisplayLinkStatus(
                        DisplayStatus::kLinkTrainingFailed);
 }
 
+void DrmHwc::NotifyHdcpTermination(
+    std::shared_ptr<DrmDisplayPipeline> pipeline) {
+  if (display_handles_.count(pipeline) == 0) {
+    ALOGE("%s, can't find the display, pipeline: %p", __func__, pipeline.get());
+    return;
+  }
+
+  auto handle = display_handles_[pipeline];
+  if (displays_.count(handle) == 0) {
+    ALOGE("%s, can't find the display, handle: %" PRIu64, __func__, handle);
+    return;
+  }
+
+  HwcDisplay *display = displays_[handle].get();
+  if (display == nullptr) {
+    ALOGE("%s, display is null for handle: %" PRIu64, __func__, handle);
+    return;
+  }
+
+  // Trigger HwcDisplay to terminate HDCP negotiation.
+  if (!display->StopHdcp()) {
+    ALOGI("%s, StopHdcp() failed for display: %" PRIu64, __func__, handle);
+  }
+}
+
 std::optional<DisplayHandle> DrmHwc::CreateVirtualDisplay(uint32_t width,
                                                           uint32_t height) {
   ALOGI("Creating virtual display %dx%d", width, height);
@@ -201,12 +245,32 @@ bool DrmHwc::DestroyVirtualDisplay(DisplayHandle display) {
 }
 
 auto DrmHwc::PullCompositionStats()
-    -> std::map<DisplayHandle, CompositionStats> {
-  std::map<int64_t, CompositionStats> stats;
-  for (auto &[display_handle, display] : displays_) {
-    stats[static_cast<int64_t>(display_handle)] = display->total_stats();
+    -> std::map<CompositionAttributes, CompositionStats> {
+  std::map<CompositionAttributes, CompositionStats> stats;
+  for (const auto &[display_handle, display] : displays_) {
+    stats.insert(display->comp_stats().begin(), display->comp_stats().end());
   }
   return stats;
+}
+
+auto DrmHwc::PullActiveDisplayCounts() -> ActiveDisplayCounts {
+  ActiveDisplayCounts counts;
+  for (const auto &[_, display] : displays_) {
+    if (!display->GetDisplayEnabled()) {
+      continue;
+    }
+
+    const HwcDisplay::DisplayType display_type = display->GetDisplayType();
+    if (display_type == HwcDisplay::DisplayType::kVirtual) {
+      counts.num_virtual_displays++;
+    } else {
+      counts.num_active_physical_displays++;
+      if (display_type == HwcDisplay::DisplayType::kExternal) {
+        counts.num_active_external_displays++;
+      }
+    }
+  }
+  return counts;
 }
 
 std::string DrmHwc::DumpState() {
@@ -214,17 +278,33 @@ std::string DrmHwc::DumpState() {
 
   output << "-- drm_hwcomposer --\n\n";
 
-  auto callback = [this, &output](int64_t display_handle,
-                                  const CompositionStats &stats,
-                                  const CompositionStats &delta) {
-    auto *display = GetDisplay(display_handle);
+  std::map<DisplayHandle, std::pair<CompositionStats, CompositionStats>>
+      total_stats;
+  const auto callback = [&total_stats](const CompositionAttributes &attributes,
+                                       const CompositionStats &cumulative,
+                                       const CompositionStats &delta) {
+    auto it = total_stats.find(attributes.display_handle);
+    if (it == total_stats.end()) {
+      total_stats.emplace(attributes.display_handle,
+                          std::make_pair(CompositionStats{},
+                                         CompositionStats{}));
+      it = total_stats.find(attributes.display_handle);
+    }
+    auto &[total_cumulative, total_delta] = it->second;
+    total_cumulative += cumulative;
+    total_delta += delta;
+  };
+  dump_stats_tracker_.ReportCompositionStats(callback);
+
+  for (const auto &[display_handle, display_stats] : total_stats) {
+    const auto *display = GetDisplay(display_handle);
     ALOGE_IF(display == nullptr, "Display %" PRIu64 " not found",
              display_handle);
-    if (display) {
-      output << DumpDisplayStats(display, stats, delta);
+    if (display != nullptr) {
+      output << DumpDisplayStats(display, display_stats.first,
+                                 display_stats.second);
     }
-  };
-  dump_stats_tracker_.ReportStats(callback);
+  }
   return output.str();
 }
 
@@ -249,4 +329,18 @@ void DrmHwc::DeinitDisplays() {
   }
 }
 
-}  // namespace android
+void DrmHwc::LogRefreshRateChanges() {
+  std::vector<int32_t> refresh_rates;
+  refresh_rates.reserve(displays_.size());
+  for (const auto &[_, display] : displays_) {
+    if (const HwcDisplayConfig *config = display->GetCurrentConfig(); config) {
+      refresh_rates.push_back(
+          static_cast<int32_t>(lround(config->mode.GetVRefresh())));
+    }
+  }
+
+  if (refresh_rates_reporter_)
+    refresh_rates_reporter_->UpdateRefreshRates(refresh_rates);
+}
+
+}  // namespace android::drm_hwcomposer

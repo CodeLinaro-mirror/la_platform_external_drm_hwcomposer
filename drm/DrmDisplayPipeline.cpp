@@ -14,39 +14,23 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
-
 #include "DrmDisplayPipeline.h"
 
-#include "DrmAtomicStateManager.h"
-#include "DrmConnector.h"
-#include "DrmCrtc.h"
-#include "DrmDevice.h"
-#include "DrmEncoder.h"
-#include "DrmPlane.h"
+#include <xf86drmMode.h>
+
+#include <memory>
+#include <vector>
+
+#include "backend/BackendDisplayCapabilities.h"
+#include "drm/DrmConnector.h"
+#include "drm/DrmCrtc.h"
+#include "drm/DrmDevice.h"
+#include "drm/DrmEncoder.h"
+#include "drm/DrmPlane.h"
 #include "utils/log.h"
 #include "utils/properties.h"
 
-namespace android {
-
-template <class O>
-auto PipelineBindable<O>::BindPipeline(DrmDisplayPipeline *pipeline,
-                                       bool return_object_if_bound)
-    -> std::shared_ptr<BindingOwner<O>> {
-  auto owner_object = owner_object_.lock();
-  if (owner_object) {
-    if (bound_pipeline_ == pipeline && return_object_if_bound) {
-      return owner_object;
-    }
-
-    return {};
-  }
-  owner_object = std::make_shared<BindingOwner<O>>(static_cast<O *>(this));
-
-  owner_object_ = owner_object;
-  bound_pipeline_ = pipeline;
-  return owner_object;
-}
+namespace android::drm_hwcomposer {
 
 static auto TryCreatePipeline(DrmDevice &dev, DrmConnector &connector,
                               DrmEncoder &enc, DrmCrtc &crtc)
@@ -55,6 +39,7 @@ static auto TryCreatePipeline(DrmDevice &dev, DrmConnector &connector,
 
   auto pipe = std::make_unique<DrmDisplayPipeline>();
   pipe->device = &dev;
+  pipe->importer = &dev.GetDefaultFbImporter();
 
   pipe->connector = connector.BindPipeline(pipe.get());
   pipe->encoder = enc.BindPipeline(pipe.get());
@@ -100,9 +85,6 @@ static auto TryCreatePipeline(DrmDevice &dev, DrmConnector &connector,
     ALOGE("Failed to bind primary plane");
     return {};
   }
-
-  pipe->atomic_state_manager = DrmAtomicStateManager::CreateInstance(
-      pipe.get());
 
   return pipe;
 }
@@ -161,7 +143,7 @@ auto DrmDisplayPipeline::CreatePipeline(DrmConnector &connector)
   return {};
 }
 
-auto DrmDisplayPipeline::GetUsablePlanes() -> UsablePlanes {
+auto DrmDisplayPipeline::GetUsablePlanes() const -> UsablePlanes {
   UsablePlanes pair;
   auto &[planes, cursor] = pair;
 
@@ -203,9 +185,6 @@ DrmConnector *DrmDisplayPipeline::FindWritebackConnectorForPipeline() const {
   return nullptr;
 }
 
-DrmDisplayPipeline::~DrmDisplayPipeline() {
-  if (atomic_state_manager)
-    atomic_state_manager->StopThread();
-}
+DrmDisplayPipeline::~DrmDisplayPipeline() = default;
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

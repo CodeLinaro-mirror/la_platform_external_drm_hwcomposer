@@ -16,38 +16,97 @@
 
 #pragma once
 
-#include <functional>
 #include <map>
+#include <memory>
+#include <optional>
 #include <string>
-#include <vector>
 
-#include "Backend.h"
+namespace android::drm_hwcomposer {
 
-// NOLINTNEXTLINE(cppcoreguidelines-macro-usage)
-#define REGISTER_BACKEND(name_str_, backend_)                               \
-  static int                                                                \
-      backend = BackendManager::GetInstance()                               \
-                    .RegisterBackend(name_str_,                             \
-                                     []() -> std::unique_ptr<Backend> {     \
-                                       return std::make_unique<backend_>(); \
-                                     });
+class AtomicCommitSink;
+class BufferInfoGetter;
+class DrmConnector;
+struct DrmDisplayPipeline;
 
-namespace android {
-
+// BackendManager is a singleton that manages the registration of Backends and
+// finding a Backend which can be used to create a DrmDisplayPipeline for a
+// DrmConnector.
 class BackendManager {
  public:
-  using BackendConstructorT = std::function<std::unique_ptr<Backend>()>;
+  // Backend is the top-level interface for any driver-specific or custom logic
+  // for configuring a DrmDisplayPipeline for a DrmConnector, as well as
+  // driver-specific or custom composition rules in a CompositionPlanner
+  // implementation.
+  class Backend {
+   public:
+    // Backend base class will register a backend called |name| on construction,
+    // and deregister on destruction. The name must be unique across all
+    // Backends.
+    explicit Backend(const std::string &name);
+    virtual ~Backend();
+
+    // Backends with non-trivial initialization can override Init. If this
+    // returns false, then the backend will be removed from the BackendManager.
+    virtual bool Init() {
+      return true;
+    };
+
+    // Create a DrmDisplayPipeline for the given DrmConnector, including
+    // creating the CompositionPlanner for this DrmDisplayPipeline.
+    virtual std::unique_ptr<DrmDisplayPipeline> CreatePipeline(
+        DrmConnector &connector) = 0;
+
+    // Get the BufferInfoGetter for the Backend.
+    virtual std::unique_ptr<BufferInfoGetter> CreateBufferInfoGetter() = 0;
+
+    virtual bool SupportsDoze() const {
+      return false;
+    }
+
+    virtual bool SupportsDozeSuspend() const {
+      return false;
+    }
+
+    virtual bool SupportsSuspend() const {
+      return false;
+    }
+    // Get the atomiCommitSink for the Backend.
+    virtual std::unique_ptr<AtomicCommitSink> CreateAtomicCommitSink() = 0;
+
+    virtual std::optional<std::string> Dump() {
+      return std::nullopt;
+    }
+
+   private:
+    std::string name_;
+  };
+
   static BackendManager &GetInstance();
-  int RegisterBackend(const std::string &name,
-                      BackendConstructorT backend_constructor);
-  int SetBackendForDisplay(HwcDisplay *display);
-  std::unique_ptr<Backend> GetBackendByName(std::string &name);
+  void RegisterBackend(const std::string &name, Backend *backend);
+  void UnregisterBackend(const std::string &name);
+
+  void InitializeBackends();
+
+  std::unique_ptr<DrmDisplayPipeline> CreatePipelineForConnector(
+      DrmConnector &connector);
+
+  // Get the BufferInfoGetter for the Backend.
+  std::unique_ptr<BufferInfoGetter> CreateBufferInfoGetter();
+
+  bool IsDozeSupported(const std::string &driver_name);
+  bool IsDozeSuspendSupported(const std::string &driver_name);
+  bool IsSuspendSupported(const std::string &driver_name);
+  std::unique_ptr<AtomicCommitSink> CreateAtomicCommitSink(
+      const std::string &driver_name);
+
+  std::optional<std::string> DumpBackends();
 
  private:
+  Backend *GetBackendByName(std::string &name);
+
   BackendManager() = default;
 
-  static const std::vector<std::string> kClientDevices;
-
-  std::map<std::string, BackendConstructorT> available_backends_;
+  std::map<std::string, Backend *> available_backends_;
 };
-}  // namespace android
+
+}  // namespace android::drm_hwcomposer

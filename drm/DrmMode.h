@@ -19,12 +19,11 @@
 #include <xf86drmMode.h>
 
 #include <cstdint>
-#include <cstdio>
 #include <string>
 
-#include "DrmUnique.h"
+#include "drm/DrmUnique.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
 class DrmDevice;
 
@@ -60,9 +59,11 @@ class DrmMode {
     return std::string(mode_.name) + "@" + std::to_string(GetVRefresh());
   }
 
-  auto CreateModeBlob(const DrmDevice &drm) -> DrmModeUserPropertyBlobUnique;
+  auto CreateModeBlob(const DrmDevice &drm) const
+      -> DrmModeUserPropertyBlobUnique;
 
  private:
   drmModeModeInfo mode_;
 };
-}  // namespace android
+
+}  // namespace android::drm_hwcomposer

@@ -14,20 +14,25 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
-
 #include "BufferInfoMapperMetadata.h"
 
-#include <drm/drm_fourcc.h>
+#include <cutils/native_handle.h>
+#include <hardware/gralloc.h>
 #include <ui/GraphicBufferMapper.h>
-#include <xf86drm.h>
-#include <xf86drmMode.h>
+#include <ui/GraphicTypes.h>
+#include <utils/Errors.h>
 
-#include <cinttypes>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
 
+#include "bufferinfo/BufferInfo.h"
+#include "bufferinfo/BufferInfoGetter.h"
 #include "utils/log.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
 namespace {
 
@@ -46,12 +51,12 @@ std::optional<std::pair<uint32_t, uint32_t>> GetAlignedDimensions(
 
 }  // namespace
 
-BufferInfoGetter *BufferInfoMapperMetadata::CreateInstance() {
+std::unique_ptr<BufferInfoGetter> BufferInfoMapperMetadata::CreateInstance() {
   if (GraphicBufferMapper::getInstance().getMapperVersion() <
       GraphicBufferMapper::GRALLOC_4)
     return nullptr;
 
-  return new BufferInfoMapperMetadata();
+  return std::make_unique<BufferInfoMapperMetadata>();
 }
 
 /* The implementation below makes assumptions on the order and number of file
@@ -179,4 +184,4 @@ auto BufferInfoMapperMetadata::GetBoInfo(buffer_handle_t handle)
   return bi;
 }
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

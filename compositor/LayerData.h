@@ -17,20 +17,38 @@
 #pragma once
 
 #include <cmath>
-#include <cstdbool>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
 
 #include "bufferinfo/BufferInfo.h"
-#include "drm/DrmFbImporter.h"
+#include "compositor/DisplayInfo.h"
+#include "compositor/FrameTimeHistory.h"
 #include "utils/fd.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
-class DrmFbIdHandle;
+class IDrmFbIdHandle;
 
 using ILayerId = int64_t;
+
+enum class CompositionType {
+  kInvalid,
+  kClient,
+  kDevice,
+  kSolidColor,
+  kCursor,
+  kDeviceOccluded
+};
+
+enum class TransferFunction : int32_t {
+  kUnknown,
+  kSmpte170M,
+  kSrgb,
+  kPq,
+  kHlg,
+};
 
 /* Rotation is defined in the clockwise direction */
 /* The flip is done before rotation */
@@ -40,22 +58,28 @@ struct LayerTransform {
   bool rotate90;
 };
 
-struct SrcRectInfo {
-  struct FRect {
-    float left;
-    float top;
-    float right;
-    float bottom;
-  };
-  /* nullopt means the whole buffer */
-  std::optional<FRect> f_rect;
+template <typename T>
+struct Rect {
+  T left;
+  T top;
+  T right;
+  T bottom;
+
+  T Width() const {
+    return right - left;
+  }
+
+  T Height() const {
+    return bottom - top;
+  }
 };
 
-struct IRect {
-  int32_t left;
-  int32_t top;
-  int32_t right;
-  int32_t bottom;
+using IRect = Rect<int32_t>;
+using FRect = Rect<float>;
+
+struct SrcRectInfo {
+  /* nullopt means the whole buffer */
+  std::optional<FRect> f_rect;
 };
 
 struct DstRectInfo {
@@ -85,13 +109,8 @@ struct PresentInfo {
     const auto &src = *source_crop.f_rect;
     const auto &dst = *display_frame.i_rect;
 
-    const float src_width = src.right - src.left;
-    const float src_height = src.bottom - src.top;
-
-    auto dest_width = float(dst.right - dst.left);
-    auto dest_height = float(dst.bottom - dst.top);
-
-    auto scaling = src_width != dest_width || src_height != dest_height;
+    auto scaling = src.Width() != static_cast<float>(dst.Width()) ||
+                   src.Height() != static_cast<float>(dst.Height());
     auto phasing = (src.left - std::floor(src.left) != 0) ||
                    (src.top - std::floor(src.top) != 0);
     return scaling || phasing;
@@ -100,9 +119,13 @@ struct PresentInfo {
 
 struct LayerData {
   std::optional<BufferInfo> bi;
-  std::shared_ptr<DrmFbIdHandle> fb;
+  std::shared_ptr<IDrmFbIdHandle> fb;
   PresentInfo pi;
   SharedFd acquire_fence;
+  Colorspace colorspace;
+  TransferFunction transfer_func;
+  FrameTimeHistory frame_time_history;
+  std::optional<float> brightness;
 };
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

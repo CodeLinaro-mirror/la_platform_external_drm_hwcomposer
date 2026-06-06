@@ -14,20 +14,29 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
 #define ATRACE_TAG (ATRACE_TAG_GRAPHICS | ATRACE_TAG_HAL)
 
 #include "Composer.h"
 
-#include <android-base/logging.h>
+#include <aidl/android/hardware/graphics/composer3/BnComposer.h>
+#include <aidl/android/hardware/graphics/composer3/Capability.h>
+#include <aidl/android/hardware/graphics/composer3/IComposerClient.h>
+#include <android/binder_auto_utils.h>
 #include <android/binder_ibinder_platform.h>
+#include <android/binder_interface_utils.h>
+#include <android/binder_status.h>
+#include <unistd.h>
+
+#include <cstdint>
+#include <memory>
+#include <sstream>
+#include <vector>
 
 #include "hwc3/ComposerClient.h"
 #include "hwc3/Utils.h"
-#include "utils/log.h"
 #include "utils/properties.h"
 
-using ::android::Properties;
+using ::android::drm_hwcomposer::Properties;
 
 namespace aidl::android::hardware::graphics::composer3::impl {
 
@@ -82,6 +91,7 @@ ndk::ScopedAStatus Composer::getCapabilities(std::vector<Capability>* caps) {
   }
 
   caps->emplace_back(Capability::LAYER_LIFECYCLE_BATCH_COMMAND);
+  caps->emplace_back(Capability::DISPLAY_COMMAND_CONFIG_CHANGE);
 
   return ndk::ScopedAStatus::ok();
 }

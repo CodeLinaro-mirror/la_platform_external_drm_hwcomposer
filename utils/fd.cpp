@@ -16,7 +16,10 @@
 
 #include "fd.h"
 
-namespace android {
+#include <fcntl.h>  // IWYU pragma: keep
+#include <unistd.h>
+
+namespace android::drm_hwcomposer {
 
 static void CloseFd(const int *fd) {
   if (fd != nullptr) {
@@ -46,7 +49,8 @@ auto DupFd(SharedFd const &fd) -> int {
   if (!fd)
     return -1;
 
+  // NOLINTNEXTLINE(misc-include-cleaner)
   return fcntl(*fd, F_DUPFD_CLOEXEC, 0);
 }
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

@@ -14,14 +14,25 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
-
 #if HAS_LIBDISPLAY_INFO
+extern "C" {
+#include <libdisplay-info/edid.h>
+#include <libdisplay-info/info.h>
+}
+#include <ui/GraphicTypes.h>
 
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "compositor/DisplayInfo.h"
+#include "drm/DrmUnique.h"
 #include "utils/EdidWrapper.h"
 #include "utils/log.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
 auto LibdisplayEdidWrapper::Create(DrmModePropertyBlobUnique blob)
     -> std::unique_ptr<LibdisplayEdidWrapper> {
@@ -52,16 +63,22 @@ void LibdisplayEdidWrapper::GetSupportedHdrTypes(std::vector<ui::Hdr> &types) {
   }
 }
 
-void LibdisplayEdidWrapper::GetHdrCapabilities(
-    std::vector<ui::Hdr> &types, float *max_luminance,
-    float *max_average_luminance, float *min_luminance) {
-  GetSupportedHdrTypes(types);
-
+void LibdisplayEdidWrapper::GetHdrLuminance(float *max_luminance,
+                                            float *max_average_luminance,
+                                            float *min_luminance) {
   const auto *hdr_static_meta = di_info_get_hdr_static_metadata(info_);
   *max_luminance = hdr_static_meta->desired_content_max_luminance;
   *max_average_luminance = hdr_static_meta
                                ->desired_content_max_frame_avg_luminance;
   *min_luminance = hdr_static_meta->desired_content_min_luminance;
+}
+
+void LibdisplayEdidWrapper::GetHdrCapabilities(std::vector<ui::Hdr> &types,
+                                               float *max_luminance,
+                                               float *max_average_luminance,
+                                               float *min_luminance) {
+  GetSupportedHdrTypes(types);
+  GetHdrLuminance(max_luminance, max_average_luminance, min_luminance);
 }
 
 void LibdisplayEdidWrapper::GetColorModes(std::vector<ColorMode> &color_modes) {
@@ -110,5 +127,24 @@ auto LibdisplayEdidWrapper::GetBoundsMm() -> std::pair<int32_t, int32_t> {
   return {dtd->horiz_image_mm, dtd->vert_image_mm};
 }
 
-}  // namespace android
+EdidWrapper::VendorProductInfo LibdisplayEdidWrapper::GetVendorProductInfo()
+    const {
+  auto vendor = VendorProductInfo{.make = std::string(di_info_get_make(info_)),
+                                  .model = std::string(
+                                      di_info_get_model(info_)),
+                                  .year = 0};
+
+  const auto *edid = di_info_get_edid(info_);
+  if (edid != nullptr) {
+    const auto *vendor_product = di_edid_get_vendor_product(edid);
+    if (vendor_product != nullptr) {
+      vendor.year = vendor_product->manufacture_year;
+    }
+  }
+
+  return vendor;
+}
+
+}  // namespace android::drm_hwcomposer
+
 #endif

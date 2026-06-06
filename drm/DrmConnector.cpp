@@ -14,21 +14,27 @@
  * limitations under the License.
  */
 
-#include <drm/drm_mode.h>
-#define LOG_TAG "drmhwc"
-
 #include "DrmConnector.h"
 
+#include <drm_mode.h>
 #include <xf86drmMode.h>
 
 #include <array>
 #include <cerrno>
 #include <cinttypes>
+#include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <sstream>
+#include <utility>
 
-#include "DrmDevice.h"
 #include "compositor/DisplayInfo.h"
+#include "drm/DrmDevice.h"
+#include "drm/DrmEncoder.h"
+#include "drm/DrmMode.h"
+#include "drm/DrmProperty.h"
+#include "drm/DrmUnique.h"
 #include "utils/log.h"
 
 #ifndef DRM_MODE_CONNECTOR_SPI
@@ -41,7 +47,7 @@
 #define DRM_MODE_CONNECTOR_USB 20
 #endif
 
-namespace android {
+namespace android::drm_hwcomposer {
 
 constexpr size_t kTypesCount = 21;
 
@@ -82,19 +88,18 @@ auto DrmConnector::CreateInstance(DrmDevice &dev, uint32_t connector_id,
   return c;
 }
 
+DrmConnector::~DrmConnector() = default;
+
+DrmConnector::DrmConnector(DrmModeConnectorUnique connector, DrmDevice *drm,
+                           uint32_t index)
+    : connector_(std::move(connector)), drm_(drm), index_in_res_array_(index) {
+}
+
 auto DrmConnector::Init()-> bool {
   if (!GetConnectorProperty("DPMS", &dpms_property_) ||
       !GetConnectorProperty("CRTC_ID", &crtc_id_property_)) {
     return false;
   }
-
-  UpdateEdidProperty();
-#if HAS_LIBDISPLAY_INFO
-  auto edid = LibdisplayEdidWrapper::Create(GetEdidBlob());
-  edid_wrapper_ = edid ? std::move(edid) : std::make_unique<EdidWrapper>();
-#else
-  edid_wrapper_ = std::make_unique<EdidWrapper>();
-#endif
 
   if (IsWriteback()) {
     if (!GetConnectorProperty("WRITEBACK_PIXEL_FORMATS",
@@ -153,8 +158,14 @@ auto DrmConnector::Init()-> bool {
 
   GetOptionalConnectorProperty("content type", &content_type_property_);
 
+  GetOptionalConnectorProperty("Content Protection",
+                               &content_protection_property_);
+
   GetOptionalConnectorProperty("HDR_OUTPUT_METADATA",
                                &hdr_output_metadata_property_);
+
+  GetOptionalConnectorProperty("HDCP Content Type",
+                               &hdcp_content_type_property_);
 
   GetOptionalConnectorProperty("min bpc", &min_bpc_property_);
 
@@ -196,6 +207,17 @@ auto DrmConnector::GetEdidBlob() -> DrmModePropertyBlobUnique {
   }
 
   return MakeDrmModePropertyBlobUnique(*drm_->GetFd(), *blob_id);
+}
+
+bool DrmConnector::SupportsEncoder(DrmEncoder &enc) const {
+  for (int i = 0; i < connector_->count_encoders; i++) {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+    if (connector_->encoders[i] == enc.GetId()) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 bool DrmConnector::IsInternal() const {
@@ -281,6 +303,19 @@ bool DrmConnector::IsLinkStatusGood() {
   return true;
 }
 
+bool DrmConnector::UpdateContentProtection() {
+  return GetOptionalConnectorProperty("Content Protection",
+                                      &content_protection_property_);
+}
+
+bool DrmConnector::IsContentProtectionEnabled() const {
+  auto content_protection_property_value = content_protection_property_
+                                               .GetValue();
+  return content_protection_property_value &&
+         (content_protection_property_value ==
+          DRM_MODE_CONTENT_PROTECTION_ENABLED);
+}
+
 std::optional<PanelOrientation> DrmConnector::GetPanelOrientation() {
   if (!panel_orientation_.GetValue().has_value()) {
     ALOGW("No panel orientation property available.");
@@ -302,4 +337,4 @@ std::optional<PanelOrientation> DrmConnector::GetPanelOrientation() {
   return {};
 }
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

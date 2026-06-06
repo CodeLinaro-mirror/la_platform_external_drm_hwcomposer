@@ -59,6 +59,7 @@ cc_defaults {
     static_libs: [
         "libaidlcommonsupport",
         "libdisplay_info",
+        "libmath",
     ],
 
     header_libs: [
@@ -72,6 +73,7 @@ cc_defaults {
 
     cppflags: [
         "-DHAS_LIBDISPLAY_INFO",
+        "-DLOG_TAG=\"drmhwc\"",
     ],
 
     cpp_std: "gnu++17",
@@ -90,11 +92,26 @@ filegroup {
     srcs: [
         "bufferinfo/BufferInfoGetter.cpp",
         "bufferinfo/BufferInfoMapperMetadata.cpp",
+        "bufferinfo/GrallocBufferCache.cpp",
+        "bufferinfo/GrallocBufferHandle.cpp",
 
-        "compositor/DrmKmsPlan.cpp",
+        "compositor/CompositionPlanner.cpp",
         "compositor/FlatteningController.cpp",
+        "compositor/FrameTimeHistory.cpp",
+        "compositor/GenericCompositionPlanner.cpp",
+        "compositor/GenericLayerMapperCompositionPlanner.cpp",
+        "compositor/HdcpController.cpp",
+        "compositor/LayerToPlaneJoiningPlan.cpp",
+        "compositor/mapper/CursorLayerMapper.cpp",
+        "compositor/mapper/ForceClientCompositionLayerMapper.cpp",
+        "compositor/mapper/LayerCachingMapper.cpp",
+        "compositor/mapper/LeftoverLayerMapper.cpp",
+        "compositor/mapper/MapperUtils.cpp",
+        "compositor/mapper/UnderlayMapper.cpp",
 
+        "drm/DrmAtomicCommitSink.cpp",
         "drm/DrmAtomicStateManager.cpp",
+        "drm/DrmColorOp.cpp",
         "drm/DrmConnector.cpp",
         "drm/DrmCrtc.cpp",
         "drm/DrmDevice.cpp",
@@ -109,28 +126,24 @@ filegroup {
         "drm/UEventListener.cpp",
         "drm/VSyncWorker.cpp",
 
-        "backend/Backend.cpp",
-        "backend/BackendClient.cpp",
         "backend/BackendManager.cpp",
+        "backend/ClientBackend.cpp",
+        "backend/GenericBackend.cpp",
 
+        "hwc/HwcBufferCache.cpp",
         "hwc/HwcDisplay.cpp",
         "hwc/HwcDisplayConfigs.cpp",
         "hwc/HwcLayer.cpp",
 
-        "stats/CompositionStats.cpp",
-        "stats/CompositionStatsPoller.cpp",
+        "stats/Stats.cpp",
+        "stats/StatsPoller.cpp",
 
+        "utils/BacklightController.cpp",
+        "utils/ColorUtil.cpp",
         "utils/LibdisplayEdidWrapper.cpp",
+        "utils/SysfsBacklightController.cpp",
         "utils/fd.cpp",
         "utils/properties.cpp",
-    ],
-}
-
-filegroup {
-    name: "drm_hwcomposer_hwc2",
-    srcs: [
-        "hwc2_device/DrmHwcTwo.cpp",
-        "hwc2_device/hwc2_device.cpp",
     ],
 }
 
@@ -174,11 +187,11 @@ cc_defaults {
     ],
 
     defaults: [
-        "android.hardware.graphics.composer3-ndk_shared",
         "hwcomposer.drm_defaults",
     ],
 
     shared_libs: [
+        "android.hardware.graphics.composer3-V5-ndk",
         "libbase",
         "libbinder_ndk",
         "liblog",
@@ -197,6 +210,7 @@ cc_binary {
 
     defaults: [
         "android.hardware.composer.hwc3-service.drm.defaults",
+        "sdm_backend",
     ],
 
     srcs: ["bufferinfo/legacy/BufferInfoLibdrm.cpp"],
@@ -292,13 +306,75 @@ apex {
 cc_test_host {
     name: "drm_hwcomposer_unittests",
     srcs: [
-        "stats/CompositionStats.cpp",
-        "stats/CompositionStatsTest.cpp",
+        "bufferinfo/BufferInfoGetter.cpp",
+        "bufferinfo/GrallocBufferCache.cpp",
+        "bufferinfo/GrallocBufferCacheTest.cpp",
+        "compositor/CompositorTestUtils.cpp",
+        "compositor/FlatteningController.cpp",
+        "compositor/FlatteningControllerTests.cpp",
+        "compositor/FlatteningEventAtomReporter.cpp",
+        "compositor/FrameTimeHistory.cpp",
+        "compositor/FrameTimeHistoryTest.cpp",
+        "compositor/GenericLayerMapperCompositionPlanner.cpp",
+        "compositor/GenericLayerMapperCompositionPlannerTest.cpp",
+        "compositor/mapper/CursorLayerMapper.cpp",
+        "compositor/mapper/CursorLayerMapperTest.cpp",
+        "compositor/mapper/ForceClientCompositionLayerMapper.cpp",
+        "compositor/mapper/ForceClientCompositionLayerMapperTest.cpp",
+        "compositor/mapper/LayerCachingMapper.cpp",
+        "compositor/mapper/LayerCachingMapperTest.cpp",
+        "compositor/mapper/LeftoverLayerMapper.cpp",
+        "compositor/mapper/LeftoverLayerMapperTest.cpp",
+        "compositor/mapper/MapperUtils.cpp",
+        "compositor/mapper/UnderlayMapper.cpp",
+        "compositor/mapper/UnderlayMapperTest.cpp",
+        "drm/DrmColorOp.cpp",
+        "drm/DrmConnector.cpp",
+        "drm/DrmCrtc.cpp",
+        "drm/DrmDevice.cpp",
+        "drm/DrmDisplayPipeline.cpp",
+        "drm/DrmDisplayPipelineTest.cpp",
+        "drm/DrmEncoder.cpp",
+        "drm/DrmFbImporter.cpp",
+        "drm/DrmMode.cpp",
+        "drm/DrmPlane.cpp",
+        "drm/DrmProperty.cpp",
+        "hwc/HwcBufferCache.cpp",
+        "hwc/HwcBufferCacheTest.cpp",
+        "hwc/HwcLayer.cpp",
+        "stats/Stats.cpp",
+        "stats/StatsTest.cpp",
+        "tests/backend_test_stub.cpp",
+        "tests/host_test_stubs.cpp",
+        "utils/BacklightController.cpp",
+        "utils/BacklightControllerTest.cpp",
+        "utils/ColorUtil.cpp",
+        "utils/SysfsBacklightController.cpp",
+        "utils/SysfsBacklightControllerTest.cpp",
+        "utils/fd.cpp",
+        "utils/properties.cpp",
     ],
     static_libs: [
+        "libbase",
+        "libcutils",
+        "libdrm",
         "libgmock",
         "libgtest",
+        "liblog",
+        "libmath",
+        "libui-types",
     ],
+    shared_libs: [
+        "libhardware",
+    ],
+    target: {
+        host: {
+            include_dirs: [
+                "bionic/libc/kernel/uapi",
+                "bionic/libc/kernel/uapi/drm",
+            ],
+        },
+    },
 }
 
 soong_config_module_type {
@@ -314,22 +390,51 @@ soong_config_module_type {
     ],
 }
 
+soong_config_module_type {
+    name: "drm_hwcomposer_backend_defaults",
+    module_type: "cc_defaults",
+    config_namespace: "DRMHWC",
+    variables: ["backend"],
+    properties: [
+        "srcs",
+        "shared_libs",
+        "header_libs",
+    ],
+}
+
 soong_config_string_variable {
     name: "atom_reporter",
     values: ["desktop"],
 }
 
+soong_config_string_variable {
+    name: "backend",
+    values: ["sdm"],
+}
+
 drm_hwcomposer_atom_reporter_library {
     name: "drm_hwcomposer_atom_reporter",
+    srcs: [
+        "compositor/FlatteningController.cpp",
+    ],
     shared_libs: [
+        "libbase",
         "libc++",
+        "libdrm",
+        "libhardware",
         "liblog",
+        "libui",
     ],
     soong_config_variables: {
         atom_reporter: {
             desktop: {
                 srcs: [
+                    "compositor/FlatteningEventAtomReporterDesktop.cpp",
                     "stats/CompositionStatsAtomReporterDesktop.cpp",
+                    "stats/CountActiveDisplaysReporterDesktop.cpp",
+                    "stats/DisplayConfigurationResultReporterDesktop.cpp",
+                    "stats/DisplayHotplugConnectModeDetectedAtomReporterDesktop.cpp",
+                    "stats/DisplayRefreshRatesChangedAtomReporterDesktop.cpp",
                 ],
                 shared_libs: [
                     "android.frameworks.stats-V2-ndk",
@@ -339,7 +444,12 @@ drm_hwcomposer_atom_reporter_library {
             },
             conditions_default: {
                 srcs: [
+                    "compositor/FlatteningEventAtomReporter.cpp",
                     "stats/CompositionStatsAtomReporter.cpp",
+                    "stats/CountActiveDisplaysReporter.cpp",
+                    "stats/DisplayConfigurationResultReporter.cpp",
+                    "stats/DisplayHotplugConnectModeDetectedAtomReporter.cpp",
+                    "stats/DisplayRefreshRatesChangedAtomReporter.cpp",
                 ],
             },
         },

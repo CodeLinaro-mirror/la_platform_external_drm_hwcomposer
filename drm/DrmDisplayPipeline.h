@@ -17,16 +17,20 @@
 #pragma once
 
 #include <memory>
+#include <utility>
 #include <vector>
 
-namespace android {
+namespace android::drm_hwcomposer {
 
+class AtomicStateManager;
+class BackendDisplayCapabilities;
+class CompositionPlanner;
 class DrmConnector;
-class DrmDevice;
-class DrmPlane;
 class DrmCrtc;
+class DrmDevice;
 class DrmEncoder;
-class DrmAtomicStateManager;
+class DrmFbImporter;
+class DrmPlane;
 
 struct DrmDisplayPipeline;
 
@@ -42,12 +46,27 @@ class PipelineBindable {
     return bound_pipeline_;
   }
 
-  auto BindPipeline(DrmDisplayPipeline *pipeline,
+  // Header implementation required for template instantiation.
+  auto BindPipeline(const DrmDisplayPipeline *pipeline,
                     bool return_object_if_bound = false)
-      -> std::shared_ptr<BindingOwner<O>>;
+      -> std::shared_ptr<BindingOwner<O>> {
+    auto owner_object = owner_object_.lock();
+    if (owner_object) {
+      if (bound_pipeline_ == pipeline && return_object_if_bound) {
+        return owner_object;
+      }
+
+      return {};
+    }
+    owner_object = std::make_shared<BindingOwner<O>>(static_cast<O *>(this));
+
+    owner_object_ = owner_object;
+    bound_pipeline_ = pipeline;
+    return owner_object;
+  }
 
  private:
-  DrmDisplayPipeline *bound_pipeline_;
+  const DrmDisplayPipeline *bound_pipeline_;
   std::weak_ptr<BindingOwner<O>> owner_object_;
 };
 
@@ -75,13 +94,14 @@ struct DrmDisplayPipeline {
   static auto CreatePipeline(DrmConnector &connector)
       -> std::unique_ptr<DrmDisplayPipeline>;
 
-  auto GetUsablePlanes() -> UsablePlanes;
+  auto GetUsablePlanes() const -> UsablePlanes;
 
   DrmConnector *FindWritebackConnectorForPipeline() const;
 
   ~DrmDisplayPipeline();
 
   DrmDevice *device;
+  DrmFbImporter *importer;
 
   std::shared_ptr<BindingOwner<DrmConnector>> connector;
   std::shared_ptr<BindingOwner<DrmConnector>> writeback_connector; 
@@ -89,7 +109,13 @@ struct DrmDisplayPipeline {
   std::shared_ptr<BindingOwner<DrmCrtc>> crtc;
   std::shared_ptr<BindingOwner<DrmPlane>> primary_plane;
 
-  std::shared_ptr<DrmAtomicStateManager> atomic_state_manager;
+  // DrmDisplayPipeline owns these, and their lifetimes should not exceed
+  // that of the DrmDisplayPipeline.
+  // TODO: Make these private members of a DrmDisplayPipeline class and
+  // provide public accessor functions.
+  std::unique_ptr<AtomicStateManager> atomic_state_manager;
+  std::unique_ptr<CompositionPlanner> planner;
+  std::unique_ptr<BackendDisplayCapabilities> capabilities;
 };
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

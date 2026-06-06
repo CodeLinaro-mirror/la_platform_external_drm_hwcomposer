@@ -18,8 +18,6 @@
 
 #include <string>
 
-#include <android-base/properties.h>
-
 #include "utils/log.h"
 
 #ifdef ANDROID
@@ -79,10 +77,60 @@ auto inline property_get_bool(const char *key, int8_t default_value) -> int8_t {
   return result;
 }
 
+/**
+ * Bluntly copied from system/core/libcutils/properties.cpp,
+ * which is part of the Android Project and licensed under Apache 2.
+ * Source:
+ * https://cs.android.com/android/platform/superproject/main/+/main:system/core/libcutils/properties.cpp;l=53
+ */
+auto inline property_get_int32(const char *key, int32_t default_value)
+    -> int32_t {
+  if (!key)
+    return default_value;
+
+  char value[PROPERTY_VALUE_MAX] = {};
+  if (property_get(key, value, "") < 1)
+    return default_value;
+
+  // libcutils unwisely allows octal, which libbase doesn't.
+  int32_t result = default_value;
+  int saved_errno = errno;
+  errno = 0;
+  char *end = nullptr;
+  intmax_t v = strtoimax(value, &end, 0);
+  if (errno != ERANGE && end != value &&
+      v >= std::numeric_limits<int32_t>::min() &&
+      v <= std::numeric_limits<int32_t>::max()) {
+    result = v;
+  }
+  errno = saved_errno;
+  return result;
+}
+
 }  // namespace
 #endif
 
-namespace android {
+namespace android::drm_hwcomposer {
+
+/**
+ * Force a color mode for the internal panel. See
+ * android::drm_hwcomposer::ColorMode for valid values.
+ */
+auto Properties::ForceColorMode() -> int {
+  return property_get_int32("vendor.hwc.drm.force_color_mode", -1);
+}
+
+/**
+ * Determine if color pipeline feature is enabled. This uses the color pipeline
+ * plane property to configure color settings instead of color_encoding etc.
+ */
+auto Properties::UseColorPipeline() -> bool {
+  return (property_get_bool("vendor.hwc.drm.enable_color_pipeline", 0) != 0);
+}
+
+auto Properties::PersistentHdrEnabled() -> bool {
+  return (property_get_bool("vendor.hwc.drm.persistent_hdr", 0) != 0);
+}
 
 /**
  * @brief Determine if the "Present Not Reliable" property is enabled.
@@ -110,6 +158,14 @@ auto Properties::ScaleWithGpu() -> bool {
 
 auto Properties::EnableVirtualDisplay() -> bool {
   return (property_get_bool("vendor.hwc.drm.enable_virtual_display", 0) != 0);
+}
+
+auto Properties::EnableExternalDisplays() -> bool {
+  return (property_get_bool("vendor.hwc.drm.enable_external_displays", 1) != 0);
+}
+
+auto Properties::ForcedHolePunchingEnabled() -> bool {
+  return (property_get_bool("ro.surface_flinger.force_hole_punch", 0) != 0);
 }
 
 auto Properties::GetCtmHandling() -> CtmHandling {
@@ -144,8 +200,17 @@ auto Properties::GetDevicePath() -> std::string {
   return {path_pattern};
 }
 
-auto Properties::GetEnableXeWorkaround() -> bool {
-  return (property_get_bool("vendor.hwc.drm.enable_xe_workaround", 1) != 0);
+auto Properties::DropDrmMasterAfterInit() -> bool {
+  return (property_get_bool("ro.vendor.hwc.drop_drm_master", 0) != 0);
 }
 
-}  // namespace android
+auto Properties::ForceDisableMrr() -> bool {
+  return (property_get_bool("ro.vendor.hwc.drm.force_disable_mrr", 0) != 0);
+}
+
+auto Properties::MinRefreshRate() -> std::optional<int> {
+  int val = property_get_int32("ro.vendor.hwc.drm.min_refresh_rate", -1);
+  return val >= 0 ? std::make_optional(val) : std::nullopt;
+}
+
+}  // namespace android::drm_hwcomposer

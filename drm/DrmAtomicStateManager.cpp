@@ -17,27 +17,44 @@
 #undef NDEBUG /* Required for assert to work */
 
 #define ATRACE_TAG ATRACE_TAG_GRAPHICS
-#define LOG_TAG "drmhwc"
 
 #include "DrmAtomicStateManager.h"
 
+#include <android-base/thread_annotations.h>
+#include <cutils/trace.h>
 #include <drm/drm_mode.h>
 #include <sync/sync.h>
 #include <utils/Trace.h>
 
+#include <algorithm>
 #include <cassert>
+#include <cerrno>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <tuple>
+#include <utility>
 
+#include "compositor/LayerData.h"
+#include "compositor/LayerToPlaneJoiningPlan.h"
+#include "drm/AtomicStateManager.h"
+#include "drm/DrmConnector.h"
 #include "drm/DrmCrtc.h"
 #include "drm/DrmDevice.h"
+#include "drm/DrmDisplayPipeline.h"
+#include "drm/DrmFbImporter.h"
 #include "drm/DrmPlane.h"
 #include "drm/DrmUnique.h"
+#include "drm/ResourceManager.h"
+#include "utils/ColorUtil.h"
+#include "utils/fd.h"
 #include "utils/log.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
 auto DrmAtomicStateManager::CreateInstance(DrmDisplayPipeline *pipe)
-    -> std::shared_ptr<DrmAtomicStateManager> {
-  auto dasm = std::shared_ptr<DrmAtomicStateManager>(
+    -> std::unique_ptr<DrmAtomicStateManager> {
+  auto dasm = std::unique_ptr<DrmAtomicStateManager>(
       new DrmAtomicStateManager());
 
   dasm->pipe_ = pipe;
@@ -77,118 +94,19 @@ void DrmAtomicStateManager::WaitLastFrame() {
   }
 }
 
-void DrmAtomicStateManager::CleanFailedCommit() {
-  // Disable the hw used by the last active composition. This allows us to
-  // signal the release fences from that composition to avoid hanging.
-  AtomicCommitArgs cl_args{};
-  cl_args.composition = std::make_shared<DrmKmsPlan>();
-  if (CommitFrame(cl_args)) {
-    ALOGE("Failed to clean-up active composition for pipeline %s",
-          pipe_->connector->Get()->GetName().c_str());
-  }
-}
-
-// NOLINTNEXTLINE (readability-function-cognitive-complexity): Fixme
-bool DrmAtomicStateManager::CommitFrame(AtomicCommitArgs &args) {
-  // NOLINTNEXTLINE(misc-const-correctness)
-  ATRACE_CALL();
-  // new_frame_state is initialized to the current frame state and may be
-  // modified below.
-  args.new_frame_state = committed_frame_state_;
-  args.used_kms_objects = {};
-
-  CheckDoubleSettingState(args, args.new_frame_state.crtc_active_state);
-
-  if (!args.HasInputs()) {
-    /* nothing to do */
-    return true;
-  }
-
-  auto pset = GetAtomicModeReqForArgs(args);
-  if (!pset) {
-    ALOGE("Failed to get property set");
-    return false;
-  }
-
-  uint32_t flags = args.seamless ? 0U : DRM_MODE_ATOMIC_ALLOW_MODESET;
-  const int error_buf_max_size = 64;
-  char err_buf[error_buf_max_size];
-  auto *drm = pipe_->device;
-
-  if (args.test_only) {
-    auto err = drmModeAtomicCommit(*drm->GetFd(), pset.get(),
-                                   flags | DRM_MODE_ATOMIC_TEST_ONLY, drm);
-
-    ALOGW_IF(err != 0, "Test-only seamless=%d ret=%d errno=%d strerror=%s\n",
-             args.seamless, err, errno,
-             strerror_r(errno, err_buf, error_buf_max_size));
-    return err == 0;
-  }
-
-  WaitLastFrame();
-
-  bool nonblock = !args.blocking && !args.active;
-
-  flags |= nonblock ? DRM_MODE_ATOMIC_NONBLOCK : 0U;
-  auto err = drmModeAtomicCommit(*drm->GetFd(), pset.get(), flags, drm);
-  if (err != 0 && args.seamless) {
-    ALOGE(
-        "Seamless commit failed, retrying a full modeset (visual artifacts may "
-        "be observed). Error: %s",
-        strerror_r(errno, err_buf, error_buf_max_size));
-
-    err = drmModeAtomicCommit(*drm->GetFd(), pset.get(),
-                              flags | DRM_MODE_ATOMIC_ALLOW_MODESET, drm);
-  }
-
-  if (err != 0) {
-    ALOGE("Failed to commit pset ret=%d errno=%d strerror=%s\n", err, errno,
-          strerror_r(errno, err_buf, error_buf_max_size));
-    return false;
-  }
-
-  args.out_fence = MakeSharedFd(args.out_fence_address);
-
-  // Store the writeback fence if this operation used a writeback connector
-  if (pipe_->writeback_connector && args.writeback_fb) {
-    args.out_writeback_complete_fence = MakeSharedFd(args.wb_fence_address);
-  }
-
-  committed_frame_state_ = std::move(args.new_frame_state);
-
-  if (args.display_mode) {
-    auto raw_mode = args.display_mode.value().GetRawMode();
-    whole_display_rect_.i_rect = {0, 0, raw_mode.hdisplay, raw_mode.vdisplay};
-  }
-
-  if (nonblock) {
-    {
-      const std::lock_guard lock(mutex_);
-      last_present_fence_ = args.out_fence;
-      frame_objects_.emplace(std::move(args.used_kms_objects));
-      frames_staged_++;
+void DrmAtomicStateManager::CheckDoubleSettingState(
+    AtomicCommitArgs &args) const {
+  if (args.power_mode) {
+    bool is_active = *args.power_mode != HwcDisplay::PowerMode::kOff;
+    if (is_active == committed_frame_state_.crtc_active_state) {
+      /* Don't set the same state twice */
+      args.power_mode.reset();
     }
-    cv_.notify_all();
-  } else {
-    const std::lock_guard lock(mutex_);
-    last_present_fence_ = {};
-    frame_objects_ = {};
-    frame_objects_.emplace(std::move(args.used_kms_objects));
-  }
-
-  return true;
-}
-
-void DrmAtomicStateManager::CheckDoubleSettingState(AtomicCommitArgs &args,
-                                                    bool crtc_is_active) {
-  if (args.active && *args.active == crtc_is_active) {
-    /* Don't set the same state twice */
-    args.active.reset();
   }
 }
 
-bool DrmAtomicStateManager::SetWriteBackFenceIfNeeded(drmModeAtomicReq *pset,
-                                                      AtomicCommitArgs &args) {
+bool DrmAtomicStateManager::SetWriteBackFenceIfNeeded(
+    const AtomicCommitArgs &args, DrmAtomicRequest &request) {
   if (!pipe_->writeback_connector || !args.writeback_fb) {
     return true;
   }
@@ -196,21 +114,22 @@ bool DrmAtomicStateManager::SetWriteBackFenceIfNeeded(drmModeAtomicReq *pset,
 
   if (!pipe_->writeback_connector->Get()
            ->GetCrtcIdProperty()
-           .AtomicSet(*pset, crtc->GetId())) {
+           .AtomicSet(*request.property_set, crtc->GetId())) {
     ALOGE("DrmAtomicStateManager: Failed to set writeback CRTC_ID property");
     return false;
   }
 
   if (!pipe_->writeback_connector->Get()
            ->GetWritebackFbIdProperty()
-           .AtomicSet(*pset, args.writeback_fb->GetFbId())) {
+           .AtomicSet(*request.property_set, args.writeback_fb->GetFbId())) {
     ALOGE("DrmAtomicStateManager: Failed to set writeback FB_ID property");
     return false;
   }
 
   if (!pipe_->writeback_connector->Get()
            ->GetWritebackOutFenceProperty()
-           .AtomicSet(*pset, uint64_t(&args.wb_fence_address))) {
+           .AtomicSet(*request.property_set,
+                      uint64_t(&request.wb_fence_address))) {
     ALOGE(
         "DrmAtomicStateManager: Failed to set writeback OUT_FENCE_PTR "
         "property");
@@ -219,37 +138,38 @@ bool DrmAtomicStateManager::SetWriteBackFenceIfNeeded(drmModeAtomicReq *pset,
 
   // Wait on input fence if provided
   if (args.writeback_release_fence) {
+    ATRACE_NAME("WritebackFenceWait");
     sync_wait(*args.writeback_release_fence, -1);
-    args.writeback_release_fence.reset();
   }
 
   return true;
 }
 
-bool DrmAtomicStateManager::SetOutputFence(drmModeAtomicReq *pset,
-                                           AtomicCommitArgs &args) {
+bool DrmAtomicStateManager::SetOutputFence(DrmAtomicRequest &request) {
   auto *crtc = pipe_->crtc->Get();
 
-  return crtc->GetOutFencePtrProperty().AtomicSet(*pset,
-                                                  uint64_t(
-                                                      &args.out_fence_address));
+  return crtc->GetOutFencePtrProperty()
+      .AtomicSet(*request.property_set, uint64_t(&request.out_fence_address));
 }
 
-bool DrmAtomicStateManager::SetActiveIfNeeded(drmModeAtomicReq *pset,
-                                              AtomicCommitArgs &args) {
-  if (!args.active) {
+bool DrmAtomicStateManager::SetActiveIfNeeded(const AtomicCommitArgs &args,
+                                              DrmAtomicRequest &request) {
+  if (!args.power_mode) {
     return true;
   }
   auto *crtc = pipe_->crtc->Get();
   auto *connector = pipe_->connector->Get();
-  args.new_frame_state.crtc_active_state = *args.active;
-  if (!crtc->GetActiveProperty().AtomicSet(*pset, *args.active ? 1 : 0) ||
-      !connector->GetCrtcIdProperty().AtomicSet(*pset, crtc->GetId())) {
+  bool active = *args.power_mode != HwcDisplay::PowerMode::kOff;
+  request.new_frame_state.crtc_active_state = active;
+  if (!crtc->GetActiveProperty().AtomicSet(*request.property_set,
+                                           active ? 1 : 0) ||
+      !connector->GetCrtcIdProperty().AtomicSet(*request.property_set,
+                                                crtc->GetId())) {
     return false;
   }
-  if (!*args.active && args.teardown) {
-    if (!connector->GetCrtcIdProperty().AtomicSet(*pset, 0) ||
-        !crtc->GetModeProperty().AtomicSet(*pset, 0)) {
+  if (!active && args.teardown) {
+    if (!connector->GetCrtcIdProperty().AtomicSet(*request.property_set, 0) ||
+        !crtc->GetModeProperty().AtomicSet(*request.property_set, 0)) {
       return false;
     }
   }
@@ -257,8 +177,23 @@ bool DrmAtomicStateManager::SetActiveIfNeeded(drmModeAtomicReq *pset,
   return true;
 }
 
-bool DrmAtomicStateManager::SetDisplayModeIfNeeded(drmModeAtomicReq *pset,
-                                                   AtomicCommitArgs &args) {
+bool DrmAtomicStateManager::SetLinkStatusIfNeeded(DrmAtomicRequest &request) {
+  auto *connector = pipe_->connector->Get();
+  if (connector->GetLinkStatusProperty().GetId() != 0 &&
+      connector->IsLinkRecoveryRequired()) {
+    if (!connector->GetLinkStatusProperty().AtomicSet(*request.property_set,
+                                                      DRM_MODE_LINK_STATUS_GOOD)) {
+      return false;
+    }
+    // We clear it here. If the commit fails due to EBUSY or modeset,
+    // the property is already in the property_set to be retried.
+    connector->SetLinkRecoveryRequired(false);
+  }
+  return true;
+}
+
+bool DrmAtomicStateManager::SetDisplayModeIfNeeded(const AtomicCommitArgs &args,
+                                                   DrmAtomicRequest &request) {
   if (!args.display_mode) {
     return true;
   }
@@ -272,61 +207,84 @@ bool DrmAtomicStateManager::SetDisplayModeIfNeeded(drmModeAtomicReq *pset,
   }
 
   auto *crtc = pipe_->crtc->Get();
-  if (!crtc->GetModeProperty().AtomicSet(*pset, *mode_blob)) {
+  if (!crtc->GetModeProperty().AtomicSet(*request.property_set, *mode_blob)) {
     return false;
   }
-  args.used_kms_objects.blobs.emplace_back(std::move(mode_blob));
+  request.used_kms_objects.blobs.emplace_back(std::move(mode_blob));
   return true;
 }
 
-bool DrmAtomicStateManager::SetCtmIfNeeded(drmModeAtomicReq *pset,
-                                           AtomicCommitArgs &args) {
+bool DrmAtomicStateManager::SetCtmIfNeeded(const AtomicCommitArgs &args,
+                                           DrmAtomicRequest &request) {
   auto *crtc = pipe_->crtc->Get();
   if (!args.color_matrix || !crtc->GetCtmProperty()) {
     return true;
   }
 
   auto *drm = pipe_->device;
-  auto ctm_blob = drm->RegisterUserPropertyBlob(args.color_matrix.get(),
+  if (drm->GetResMan().UseColorPipeline()) {
+    return crtc->GetCtmProperty().AtomicSet(*request.property_set, 0);
+  }
+  auto drm_color_matrix = ColorUtil::ToColorTransform3x3(args.color_matrix);
+  auto ctm_blob = drm->RegisterUserPropertyBlob(drm_color_matrix.get(),
                                                 sizeof(drm_color_ctm));
   if (!ctm_blob) {
     ALOGE("Failed to create CTM blob");
     return false;
   }
 
-  if (!crtc->GetCtmProperty().AtomicSet(*pset, *ctm_blob)) {
+  if (!crtc->GetCtmProperty().AtomicSet(*request.property_set, *ctm_blob)) {
     return false;
   }
 
-  args.used_kms_objects.blobs.emplace_back(std::move(ctm_blob));
+  request.used_kms_objects.blobs.emplace_back(std::move(ctm_blob));
   return true;
 }
 
-bool DrmAtomicStateManager::SetColorSpaceIfNeeded(drmModeAtomicReq *pset,
-                                                  AtomicCommitArgs &args) {
+bool DrmAtomicStateManager::SetColorSpaceIfNeeded(const AtomicCommitArgs &args,
+                                                  DrmAtomicRequest &request) {
   auto *connector = pipe_->connector->Get();
   if (!args.colorspace || !connector->GetColorspaceProperty()) {
     return true;
   }
 
   return connector->GetColorspaceProperty()
-      .AtomicSet(*pset,
+      .AtomicSet(*request.property_set,
                  connector->GetColorspacePropertyValue(*args.colorspace));
 }
 
-bool DrmAtomicStateManager::SetContentTypeIfNeeded(drmModeAtomicReq *pset,
-                                                   AtomicCommitArgs &args) {
+bool DrmAtomicStateManager::SetContentTypeIfNeeded(const AtomicCommitArgs &args,
+                                                   DrmAtomicRequest &request) {
   auto *connector = pipe_->connector->Get();
   if (!args.content_type || !connector->GetContentTypeProperty()) {
     return true;
   }
-  return connector->GetContentTypeProperty().AtomicSet(*pset,
+  return connector->GetContentTypeProperty().AtomicSet(*request.property_set,
                                                        static_cast<uint64_t>(
                                                            *args.content_type));
 }
 
-bool DrmAtomicStateManager::SetHdrMetadataIfNeeded(drmModeAtomicReq *pset,
-                                                   AtomicCommitArgs &args) {
+bool DrmAtomicStateManager::SetContentProtectionIfNeeded(
+    const AtomicCommitArgs &args, DrmAtomicRequest &request) {
+  auto *connector = pipe_->connector->Get();
+  if (!args.content_protection.has_value() ||
+      !args.hdcp_content_type.has_value() ||
+      !connector->GetContentProtectionProperty() ||
+      !connector->GetHdcpContentTypeProperty()) {
+    return true;
+  }
+  if (!connector->GetContentProtectionProperty()
+           .AtomicSet(*request.property_set,
+                      static_cast<uint64_t>(args.content_protection.value()))) {
+    return false;
+  }
+  return connector->GetHdcpContentTypeProperty()
+      .AtomicSet(*request.property_set,
+                 static_cast<uint64_t>(args.hdcp_content_type.value()));
+}
+
+bool DrmAtomicStateManager::SetHdrMetadataIfNeeded(const AtomicCommitArgs &args,
+                                                   DrmAtomicRequest &request) {
   auto *connector = pipe_->connector->Get();
   if (!args.hdr_metadata || !connector->GetHdrOutputMetadataProperty()) {
     return true;
@@ -342,16 +300,16 @@ bool DrmAtomicStateManager::SetHdrMetadataIfNeeded(drmModeAtomicReq *pset,
   }
 
   if (!connector->GetHdrOutputMetadataProperty()
-           .AtomicSet(*pset, *hdr_metadata_blob)) {
+           .AtomicSet(*request.property_set, *hdr_metadata_blob)) {
     return false;
   }
-  args.used_kms_objects.blobs.emplace_back(std::move(hdr_metadata_blob));
+  request.used_kms_objects.blobs.emplace_back(std::move(hdr_metadata_blob));
 
   return true;
 }
 
-bool DrmAtomicStateManager::SetMinBpcIfNeeded(drmModeAtomicReq *pset,
-                                              AtomicCommitArgs &args) {
+bool DrmAtomicStateManager::SetMinBpcIfNeeded(const AtomicCommitArgs &args,
+                                              DrmAtomicRequest &request) {
   auto *connector = pipe_->connector->Get();
   if (!args.min_bpc || !connector->GetMinBpcProperty()) {
     return true;
@@ -374,24 +332,28 @@ bool DrmAtomicStateManager::SetMinBpcIfNeeded(drmModeAtomicReq *pset,
   int32_t min_bpc_val = std::max(args.min_bpc.value(),
                                  static_cast<int32_t>(range_min));
   min_bpc_val = std::min(min_bpc_val, static_cast<int32_t>(range_max));
-  return connector->GetMinBpcProperty().AtomicSet(*pset, min_bpc_val);
+  return connector->GetMinBpcProperty().AtomicSet(*request.property_set,
+                                                  min_bpc_val);
 }
 
-bool DrmAtomicStateManager::SetCompositionIfNeeded(drmModeAtomicReq *pset,
-                                                   AtomicCommitArgs &args) {
+bool DrmAtomicStateManager::SetCompositionIfNeeded(const AtomicCommitArgs &args,
+                                                   DrmAtomicRequest &request) {
   if (!args.composition) {
     return true;
   }
 
-  auto unused_planes = args.new_frame_state.used_planes;
-  args.new_frame_state.used_planes.clear();
+  // Initialize the list of unused planes to all the planes used in the
+  // previous frame.
+  auto unused_planes = committed_frame_state_.used_planes;
+  // Clear the list of planes for the next frame. It will be repopulated below.
+  request.new_frame_state.used_planes.clear();
 
   for (auto &joining : args.composition->plan) {
     DrmPlane *plane = joining.plane->Get();
     LayerData &layer = joining.layer;
 
-    args.used_kms_objects.framebuffers.emplace_back(layer.fb);
-    args.new_frame_state.used_planes.emplace_back(joining.plane);
+    request.used_kms_objects.framebuffers.emplace_back(layer.fb);
+    request.new_frame_state.used_planes.emplace_back(joining.plane);
 
     /* Remove from 'unused' list, since plane is re-used */
     auto &v = unused_planes;
@@ -406,84 +368,214 @@ bool DrmAtomicStateManager::SetCompositionIfNeeded(drmModeAtomicReq *pset,
       display_rect_info.i_rect = {0, 0, raw_mode.hdisplay, raw_mode.vdisplay};
     }
 
-    if (plane->AtomicSetState(*pset, layer, joining.z_pos, crtc->GetId(),
-                              display_rect_info, damage_blob) != 0) {
+    if (plane->AtomicSetState(*request.property_set, layer, joining.z_pos,
+                              crtc->GetId(), display_rect_info,
+                              damage_blob) != 0) {
       return false;
     }
-    args.used_kms_objects.blobs.emplace_back(std::move(damage_blob));
+    request.used_kms_objects.blobs.emplace_back(std::move(damage_blob));
+
+    auto *drm = pipe_->device;
+    if (drm->GetResMan().UseColorPipeline() && plane->HasColorPipeline()) {
+      std::shared_ptr<drm_color_ctm_3x4> drm_color_matrix = ColorUtil::
+          GamutAdjustIfNeeded(layer.colorspace,
+                              args.colorspace.value_or(Colorspace::kDefault),
+                              args.color_matrix, color_transform_map_);
+      DrmModeUserPropertyBlobUnique ctm_3x4_blob;
+      if (drm_color_matrix) {
+        ctm_3x4_blob = drm->RegisterUserPropertyBlob(drm_color_matrix.get(),
+                                                     sizeof(drm_color_ctm_3x4));
+      }
+
+      constexpr float kDefaultSignal = 1.F;
+      const auto &[degamma_lut, gamma_lut] = ColorUtil::
+          Get1DLutsIfNeeded(layer.transfer_func,
+                            args.transfer_func.value_or(
+                                TransferFunction::kUnknown),
+                            plane->GetDegamma1DLutSize(),
+                            plane->GetGamma1DLutSize(), degamma_lut_1d_map_,
+                            gamma_lut_1d_map_,
+                            layer.brightness.value_or(kDefaultSignal),
+                            args.brightness.value_or(kDefaultSignal),
+                            args.hdr_headroom.value_or(kDefaultSignal));
+      DrmModeUserPropertyBlobUnique degamma_lut_blob;
+      DrmModeUserPropertyBlobUnique gamma_lut_blob;
+      if (!degamma_lut.empty()) {
+        degamma_lut_blob = drm->RegisterUserPropertyBlob(
+            degamma_lut.data(),
+            sizeof(drm_color_lut32) * plane->GetDegamma1DLutSize());
+      }
+      if (!gamma_lut.empty()) {
+        gamma_lut_blob = drm->RegisterUserPropertyBlob(
+            gamma_lut.data(),
+            sizeof(drm_color_lut32) * plane->GetGamma1DLutSize());
+      }
+      if (plane->AtomicSetColorPipeline(*request.property_set, ctm_3x4_blob,
+                                        degamma_lut_blob,
+                                        gamma_lut_blob) != 0) {
+        return false;
+      }
+      request.used_kms_objects.blobs.emplace_back(std::move(ctm_3x4_blob));
+      request.used_kms_objects.blobs.emplace_back(std::move(gamma_lut_blob));
+      request.used_kms_objects.blobs.emplace_back(std::move(degamma_lut_blob));
+    }
   }
 
+  // Disable all planes that were used in the previous commit which are no
+  // longer being used.
   return std::all_of(unused_planes.begin(), unused_planes.end(),
-                     [&pset](auto &plane) {
-                       return plane->Get()->AtomicDisablePlane(*pset) == 0;
+                     [&request](auto &plane) {
+                       return plane->Get()->AtomicDisablePlane(
+                                  *request.property_set) == 0;
                      });
 }
 
-DrmModeAtomicReqUnique DrmAtomicStateManager::GetAtomicModeReqForArgs(
+std::unique_ptr<AtomicRequest> DrmAtomicStateManager::GetAtomicModeReqForArgs(
     AtomicCommitArgs &args) {
   ATRACE_CALL();
-  if (!args.new_frame_state.crtc_active_state) {
-    /* Force activate display */
-    args.active = true;
+  CheckDoubleSettingState(args);
+
+  if (!args.HasInputs()) {
+    return nullptr;
   }
 
-  auto pset = MakeDrmModeAtomicReqUnique();
-  if (!pset) {
+  if (!committed_frame_state_.crtc_active_state) {
+    // Force args.power_mode if the display is not active and there are other
+    // things to commit.
+    args.power_mode = HwcDisplay::PowerMode::kOn;
+  }
+
+  auto atomic_request = std::make_unique<DrmAtomicRequest>();
+  atomic_request->property_set = MakeDrmModeAtomicReqUnique();
+  if (!atomic_request->property_set) {
     ALOGE("Failed to allocate property set");
     return nullptr;
   }
 
-  if (!SetWriteBackFenceIfNeeded(pset.get(), args)) {
+  // Initialize to the current state, and update as needed with the below
+  // helpers.
+  atomic_request->new_frame_state = committed_frame_state_;
+
+  if (!SetWriteBackFenceIfNeeded(args, *atomic_request)) {
     ALOGE("Failed to set writeback fence");
     return nullptr;
   }
 
-  if (!SetOutputFence(pset.get(), args)) {
+  if (!SetOutputFence(*atomic_request)) {
     ALOGE("Failed to set output fence");
     return nullptr;
   }
 
-  if (!SetActiveIfNeeded(pset.get(), args)) {
+  if (!SetActiveIfNeeded(args, *atomic_request)) {
     ALOGE("Failed to set active");
     return nullptr;
   }
 
-  if (!SetDisplayModeIfNeeded(pset.get(), args)) {
+  if (!SetDisplayModeIfNeeded(args, *atomic_request)) {
     ALOGE("Failed to set display mode");
     return nullptr;
   }
 
-  if (!SetCtmIfNeeded(pset.get(), args)) {
+  // The kernel sets the link-status property to BAD when link training fails.
+  // According to the DRM documentation, we must reset this to GOOD during a
+  // commit to recover the link. We use a flag to only set GOOD when recovering
+  // from a BAD link status. This ensures we only reset the link-status
+  // property to GOOD on the commit after the uevent has been processed,
+  // avoiding a race where a commit could stomp on the BAD status before the
+  // uevent handler has a chance to process it.
+  if (!SetLinkStatusIfNeeded(*atomic_request)) {
+    ALOGE("Failed to set link status");
+    return nullptr;
+  }
+
+  if (!SetCtmIfNeeded(args, *atomic_request)) {
     ALOGE("Failed to set CTM blob");
     return nullptr;
   }
 
-  if (!SetColorSpaceIfNeeded(pset.get(), args)) {
+  if (!SetColorSpaceIfNeeded(args, *atomic_request)) {
     ALOGE("Failed to set color space");
     return nullptr;
   }
 
-  if (!SetContentTypeIfNeeded(pset.get(), args)) {
+  if (!SetContentTypeIfNeeded(args, *atomic_request)) {
     ALOGE("Failed to set content type");
     return nullptr;
   }
 
-  if (!SetHdrMetadataIfNeeded(pset.get(), args)) {
+  if (!SetContentProtectionIfNeeded(args, *atomic_request)) {
+    ALOGE("Failed to set Content Protection and HDCP Content Type");
+    return nullptr;
+  }
+
+  if (!SetHdrMetadataIfNeeded(args, *atomic_request)) {
     ALOGE("Failed to set HDR metadata");
     return nullptr;
   }
 
-  if (!SetMinBpcIfNeeded(pset.get(), args)) {
+  if (!SetMinBpcIfNeeded(args, *atomic_request)) {
     ALOGE("Failed to set min BPC");
     return nullptr;
   }
-
-  if (!SetCompositionIfNeeded(pset.get(), args)) {
+  if (!SetCompositionIfNeeded(args, *atomic_request)) {
     ALOGE("Failed to set composition");
     return nullptr;
   }
 
-  return pset;
+  return atomic_request;
+}
+
+AtomicCommitResult DrmAtomicStateManager::FinishPendingRequest(
+    const AtomicCommitArgs &args,
+    std::unique_ptr<AtomicRequest> atomic_request) {
+  ATRACE_NAME("FinishPendingConfig");
+  if (!atomic_request) {
+    ALOGE("no request to apply");
+    return AtomicCommitResult{};
+  }
+
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
+  auto *request = static_cast<DrmAtomicStateManager::DrmAtomicRequest *>(
+      atomic_request.get());
+
+  AtomicCommitResult result;
+  result.present_fence = MakeSharedFd(request->out_fence_address);
+  committed_frame_state_ = std::move(request->new_frame_state);
+
+  // Store the writeback fence if this operation used a writeback connector
+  if (pipe_->writeback_connector && args.writeback_fb) {
+    result.writeback_complete_fence = MakeSharedFd(request->wb_fence_address);
+  }
+
+  if (args.display_mode) {
+    auto raw_mode = args.display_mode.value().GetRawMode();
+    whole_display_rect_.i_rect = {0, 0, raw_mode.hdisplay, raw_mode.vdisplay};
+  }
+
+  bool nonblock = !args.blocking && !args.power_mode;
+  if (nonblock) {
+    {
+      const std::lock_guard lock(mutex_);
+      last_present_fence_ = result.present_fence;
+      frame_objects_.emplace(std::move(request->used_kms_objects));
+      frames_staged_++;
+    }
+    cv_.notify_all();
+  } else {
+    const std::lock_guard lock(mutex_);
+    last_present_fence_ = {};
+    frame_objects_ = {};
+    frame_objects_.emplace(std::move(request->used_kms_objects));
+  }
+  return result;
+}
+
+void DrmAtomicStateManager::StopThread() {
+  {
+    const std::lock_guard lock(mutex_);
+    exit_thread_ = true;
+  }
+  cv_.notify_all();
 }
 
 void DrmAtomicStateManager::ThreadFn() {
@@ -547,28 +639,8 @@ void DrmAtomicStateManager::CleanupPriorFrameResources() {
   last_present_fence_ = {};
 }
 
-bool DrmAtomicStateManager::ExecuteAtomicCommit(AtomicCommitArgs &args) {
-  if (CommitFrame(args)) {
-    return true;
-  }
-
-  if (args.test_only) {
-    return false;
-  }
-
-  ALOGE("Composite failed for pipeline %s",
-        pipe_->connector->Get()->GetName().c_str());
-  CleanFailedCommit();
-  return false;
+bool DrmAtomicStateManager::IsActive() const {
+  return committed_frame_state_.crtc_active_state;
 }
 
-auto DrmAtomicStateManager::ActivateDisplayUsingDPMS() -> int {
-  return drmModeConnectorSetProperty(*pipe_->device->GetFd(),
-                                     pipe_->connector->Get()->GetId(),
-                                     pipe_->connector->Get()
-                                         ->GetDpmsProperty()
-                                         .GetId(),
-                                     DRM_MODE_DPMS_ON);
-}
-
-}  // namespace android
+}  // namespace android::drm_hwcomposer

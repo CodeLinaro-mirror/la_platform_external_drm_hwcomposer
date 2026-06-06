@@ -16,10 +16,14 @@
 
 #pragma once
 
+#include <drm/drm_mode.h>
 #include <xf86drmMode.h>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
+
+namespace android::drm_hwcomposer {
 
 template <typename T>
 using DUniquePtr = std::unique_ptr<T, std::function<void(T *)>>;
@@ -77,8 +81,17 @@ auto inline MakeDrmModePropertyBlobUnique(int fd, uint32_t blob_id) {
                                    });
 }
 
+using DrmModeColorOpUnique = DUniquePtr<drmModeObjectProperties>;
+auto inline MakeDrmModeColorOpUnique(int fd, uint32_t color_op_id) {
+  return DrmModeColorOpUnique(
+      drmModeObjectGetProperties(fd, color_op_id, DRM_MODE_OBJECT_COLOROP),
+      [](drmModeObjectProperties *it) { drmModeFreeObjectProperties(it); });
+}
+
 using DrmModeResUnique = DUniquePtr<drmModeRes>;
 auto inline MakeDrmModeResUnique(int fd) {
   return DrmModeResUnique(drmModeGetResources(fd),
                           [](drmModeRes *it) { drmModeFreeResources(it); });
 }
+
+}  // namespace android::drm_hwcomposer

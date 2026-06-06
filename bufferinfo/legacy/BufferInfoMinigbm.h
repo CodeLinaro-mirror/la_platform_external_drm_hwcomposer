@@ -16,11 +16,13 @@
 
 #pragma once
 
-#include <hardware/gralloc.h>
+#include <cutils/native_handle.h>
+
+#include <optional>
 
 #include "bufferinfo/BufferInfoGetter.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
 class BufferInfoMinigbm : public LegacyBufferInfoGetter {
  public:
@@ -29,4 +31,4 @@ class BufferInfoMinigbm : public LegacyBufferInfoGetter {
   int ValidateGralloc() override;
 };
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

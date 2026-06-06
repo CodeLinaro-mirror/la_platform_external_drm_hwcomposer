@@ -14,19 +14,27 @@
  * limitations under the License.
  */
 
-#include <unordered_map>
-#include <vector>
-
+#include <aidl/android/hardware/graphics/composer3/ChangedCompositionLayer.h>
+#include <aidl/android/hardware/graphics/composer3/CommandError.h>
+#include <aidl/android/hardware/graphics/composer3/CommandResultPayload.h>
+#include <aidl/android/hardware/graphics/composer3/Composition.h>
+#include <aidl/android/hardware/graphics/composer3/PresentFence.h>
+#include <aidl/android/hardware/graphics/composer3/PresentOrValidate.h>
+#include <aidl/android/hardware/graphics/composer3/ReleaseFences.h>
 #include <android-base/unique_fd.h>
 
-#include "Utils.h"
-#include "aidl/android/hardware/graphics/composer3/CommandError.h"
-#include "aidl/android/hardware/graphics/composer3/CommandResultPayload.h"
-#include "aidl/android/hardware/graphics/composer3/PresentFence.h"
-#include "aidl/android/hardware/graphics/composer3/PresentOrValidate.h"
-#include "aidl/android/hardware/graphics/composer3/ReleaseFences.h"
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace aidl::android::hardware::graphics::composer3 {
+
+namespace hwc3 {
+enum class Error;
+}  // namespace hwc3
 
 struct DisplayChanges {
   std::optional<ChangedCompositionTypes> composition_changes;
@@ -43,6 +51,17 @@ struct DisplayChanges {
     composition_change.layer = layer_id;
     composition_change.composition = layer_composition;
     composition_changes->layers.emplace_back(composition_change);
+  }
+
+  void AddLayerClearRequest(int64_t display_handle, int64_t layer_id) {
+    if (!display_request_changes) {
+      display_request_changes.emplace();
+      display_request_changes->display = display_handle;
+    }
+    DisplayRequest::LayerRequest layer_request;
+    layer_request.layer = layer_id;
+    layer_request.mask = DisplayRequest::LayerRequest::CLEAR_CLIENT_TARGET;
+    display_request_changes->layerRequests.emplace_back(layer_request);
   }
 
   void ClearLayerCompositionChanges() {

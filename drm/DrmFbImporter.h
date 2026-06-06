@@ -16,41 +16,55 @@
 
 #pragma once
 
-#include <drm/drm_fourcc.h>
-#include <hardware/gralloc.h>
-
 #include <array>
+#include <cstdint>
 #include <map>
+#include <memory>
 
 #include "bufferinfo/BufferInfo.h"
-#include "drm/DrmDevice.h"
 #include "utils/fd.h"
 
 #ifndef DRM_FORMAT_INVALID
+// NOLINTNEXTLINE(cppcoreguidelines-macro-usage)
 #define DRM_FORMAT_INVALID 0
 #endif
 
 using GemHandle = uint32_t;
 
-namespace android {
+namespace android::drm_hwcomposer {
 
-class DrmFbIdHandle {
+class DrmDevice;
+
+// Interface purely for testing/mocking.
+class IDrmFbIdHandle {
+ public:
+  IDrmFbIdHandle() = default;
+  virtual ~IDrmFbIdHandle() = default;
+  IDrmFbIdHandle(IDrmFbIdHandle &&) = delete;
+  IDrmFbIdHandle(const IDrmFbIdHandle &) = delete;
+  auto operator=(const IDrmFbIdHandle &) = delete;
+  auto operator=(IDrmFbIdHandle &&) = delete;
+
+  virtual auto GetFbId [[nodiscard]] () const -> uint32_t = 0;
+};
+
+class DrmFbIdHandle : public IDrmFbIdHandle {
  public:
   static auto CreateInstance(BufferInfo *bo, GemHandle first_gem_handle,
                              DrmDevice &drm) -> std::shared_ptr<DrmFbIdHandle>;
 
-  ~DrmFbIdHandle();
+  ~DrmFbIdHandle() override;
   DrmFbIdHandle(DrmFbIdHandle &&) = delete;
   DrmFbIdHandle(const DrmFbIdHandle &) = delete;
   auto operator=(const DrmFbIdHandle &) = delete;
   auto operator=(DrmFbIdHandle &&) = delete;
 
-  auto GetFbId [[nodiscard]] () const -> uint32_t {
+  auto GetFbId [[nodiscard]] () const -> uint32_t override {
     return fb_id_;
   }
 
  private:
-  explicit DrmFbIdHandle(DrmDevice &drm) : drm_fd_(drm.GetFd()) {};
+  explicit DrmFbIdHandle(DrmDevice &drm);
 
   SharedFd drm_fd_;
 
@@ -58,16 +72,27 @@ class DrmFbIdHandle {
   std::array<GemHandle, kBufferMaxPlanes> gem_handles_{};
 };
 
+// Interface for importing a drm framebuffer from a BufferInfo object.
 class DrmFbImporter {
  public:
-  explicit DrmFbImporter(DrmDevice &drm) : drm_(&drm){};
-  ~DrmFbImporter() = default;
-  DrmFbImporter(const DrmFbImporter &) = delete;
-  DrmFbImporter(DrmFbImporter &&) = delete;
-  auto operator=(const DrmFbImporter &) = delete;
-  auto operator=(DrmFbImporter &&) = delete;
+  virtual auto GetOrCreateFbId(BufferInfo *bo)
+      -> std::shared_ptr<DrmFbIdHandle> = 0;
+  virtual ~DrmFbImporter() = default;
+};
 
-  auto GetOrCreateFbId(BufferInfo *bo) -> std::shared_ptr<DrmFbIdHandle>;
+// Implementation of DrmFbImporter which caches imported framebuffers and tracks
+// their lifetime using std::weak_ptr.
+class DrmFbCachedImporter : public DrmFbImporter {
+ public:
+  explicit DrmFbCachedImporter(DrmDevice &drm) : drm_(&drm) {};
+  ~DrmFbCachedImporter() override = default;
+  DrmFbCachedImporter(const DrmFbCachedImporter &) = delete;
+  DrmFbCachedImporter(DrmFbCachedImporter &&) = delete;
+  auto operator=(const DrmFbCachedImporter &) = delete;
+  auto operator=(DrmFbCachedImporter &&) = delete;
+
+  auto GetOrCreateFbId(BufferInfo *bo)
+      -> std::shared_ptr<DrmFbIdHandle> override;
 
  private:
   void CleanupEmptyCacheElements() {
@@ -87,4 +112,4 @@ class DrmFbImporter {
   std::map<GemHandle, std::weak_ptr<DrmFbIdHandle>> drm_fb_id_handle_cache_;
 };
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

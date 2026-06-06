@@ -17,9 +17,11 @@
 #pragma once
 
 #include <aidl/android/hardware/graphics/composer3/IComposerClient.h>
-#include <log/log.h>
+#include <android/binder_auto_utils.h>
 
 #include <cstdint>
+
+#include "utils/log.h"
 
 // NOLINTNEXTLINE
 #define DEBUG_FUNC() ALOGV("%s", __func__)

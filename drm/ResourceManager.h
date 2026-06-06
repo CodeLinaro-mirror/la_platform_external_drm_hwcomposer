@@ -16,18 +16,22 @@
 
 #pragma once
 
+#include <cstdint>
 #include <cstring>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <set>
+#include <string>
+#include <vector>
 
-#include "DrmDevice.h"
-#include "DrmDisplayPipeline.h"
-#include "DrmFbImporter.h"
-#include "DrmProperty.h"
-#include "UEventListener.h"
-#include "utils/properties.h"
+namespace android::drm_hwcomposer {
 
-namespace android {
+enum class CtmHandling;
+class DrmConnector;
+class DrmDevice;
+struct DrmDisplayPipeline;
+class UEventListener;
 
 class PipelineToFrontendBindingInterface {
  public:
@@ -36,6 +40,8 @@ class PipelineToFrontendBindingInterface {
   virtual bool UnbindDisplay(std::shared_ptr<DrmDisplayPipeline>) = 0;
   virtual void FinalizeDisplayBinding() = 0;
   virtual void NotifyDisplayLinkStatus(
+      std::shared_ptr<DrmDisplayPipeline> pipeline) = 0;
+  virtual void NotifyHdcpTermination(
       std::shared_ptr<DrmDisplayPipeline> pipeline) = 0;
 };
 
@@ -61,6 +67,18 @@ class ResourceManager {
     return ctm_handling_;
   }
 
+  bool UseColorPipeline() const {
+    return color_pipeline_enabled_;
+  }
+
+  bool PersistentHdrEnabled() const {
+    return persistent_hdr_enabled_;
+  }
+
+  int ForceColorMode() const {
+    return force_color_mode_;
+  }
+
   auto &GetMainLock() {
     return main_lock_;
   }
@@ -74,6 +92,8 @@ class ResourceManager {
  private:
   auto GetOrderedConnectors() -> std::vector<DrmConnector *>;
   void UpdateFrontendDisplays();
+  void DetachStalePipelines(
+      const std::vector<std::unique_ptr<DrmConnector>> &stale_connectors);
   void DetachAllFrontendDisplays();
 
   std::vector<std::unique_ptr<DrmDevice>> drms_;
@@ -82,6 +102,9 @@ class ResourceManager {
   // Android properties:
   bool scale_with_gpu_{};
   CtmHandling ctm_handling_{};
+  bool color_pipeline_enabled_{};
+  int force_color_mode_{};
+  bool persistent_hdr_enabled_{};
 
   std::shared_ptr<UEventListener> uevent_listener_;
 
@@ -94,4 +117,5 @@ class ResourceManager {
 
   bool initialized_{};
 };
-}  // namespace android
+
+}  // namespace android::drm_hwcomposer

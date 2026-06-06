@@ -19,23 +19,28 @@
 #include <xf86drmMode.h>
 
 #include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
-#include "DrmEncoder.h"
-#include "DrmMode.h"
-#include "DrmProperty.h"
-#include "DrmUnique.h"
-#include "compositor/DisplayInfo.h"
-#include "utils/EdidWrapper.h"
+#include "drm/DrmDisplayPipeline.h"
+#include "drm/DrmProperty.h"
+#include "drm/DrmUnique.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
 class DrmDevice;
+class DrmProperty;
+class DrmMode;
 
-using EdidWrapperUnique = std::unique_ptr<EdidWrapper>;
+enum class Colorspace;
+enum class PanelOrientation;
 
 class DrmConnector : public PipelineBindable<DrmConnector> {
+  friend class FakeDrmConnector;
+
  public:
   static auto CreateInstance(DrmDevice &dev, uint32_t connector_id,
                              uint32_t index) -> std::unique_ptr<DrmConnector>;
@@ -43,11 +48,10 @@ class DrmConnector : public PipelineBindable<DrmConnector> {
   DrmConnector(const DrmProperty &) = delete;
   DrmConnector &operator=(const DrmProperty &) = delete;
 
+  virtual ~DrmConnector();
+
   int UpdateEdidProperty();
   auto GetEdidBlob() -> DrmModePropertyBlobUnique;
-  auto GetParsedEdid() -> EdidWrapperUnique & {
-    return edid_wrapper_;
-  }
 
   auto GetDev() const -> DrmDevice & {
     return *drm_;
@@ -61,20 +65,11 @@ class DrmConnector : public PipelineBindable<DrmConnector> {
     return index_in_res_array_;
   }
 
-  auto GetCurrentEncoderId() const {
+  virtual uint32_t GetCurrentEncoderId() const {
     return connector_->encoder_id;
   }
 
-  auto SupportsEncoder(DrmEncoder &enc) const {
-    for (int i = 0; i < connector_->count_encoders; i++) {
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-      if (connector_->encoders[i] == enc.GetId()) {
-        return true;
-      }
-    }
-
-    return false;
-  }
+  bool SupportsEncoder(DrmEncoder &enc) const;
 
   bool IsInternal() const;
   bool IsExternal() const;
@@ -86,6 +81,18 @@ class DrmConnector : public PipelineBindable<DrmConnector> {
   int UpdateModes();
 
   bool IsLinkStatusGood();
+
+  void SetLinkRecoveryRequired(bool required) {
+    link_recovery_required_ = required;
+  }
+
+  bool IsLinkRecoveryRequired() const {
+    return link_recovery_required_;
+  }
+
+  bool UpdateContentProtection();
+
+  bool IsContentProtectionEnabled() const;
 
   auto &GetModes() const {
     return modes_;
@@ -103,6 +110,10 @@ class DrmConnector : public PipelineBindable<DrmConnector> {
     return edid_property_;
   }
 
+  auto &GetLinkStatusProperty() const {
+    return link_status_property_;
+  }
+
   auto &GetColorspaceProperty() const {
     return colorspace_property_;
   }
@@ -115,12 +126,20 @@ class DrmConnector : public PipelineBindable<DrmConnector> {
     return content_type_property_;
   }
 
+  auto &GetContentProtectionProperty() const {
+    return content_protection_property_;
+  }
+
   auto &GetMinBpcProperty() const {
     return min_bpc_property_;
   }
 
   auto &GetHdrOutputMetadataProperty() const {
     return hdr_output_metadata_property_;
+  }
+
+  auto &GetHdcpContentTypeProperty() const {
+    return hdcp_content_type_property_;
   }
 
   auto &GetWritebackFbIdProperty() const {
@@ -150,10 +169,8 @@ class DrmConnector : public PipelineBindable<DrmConnector> {
   auto GetPanelOrientation() -> std::optional<PanelOrientation>;
 
  private:
-  DrmConnector(DrmModeConnectorUnique connector, DrmDevice *drm, uint32_t index)
-      : connector_(std::move(connector)),
-        drm_(drm),
-        index_in_res_array_(index) {};
+  DrmConnector(DrmModeConnectorUnique connector, DrmDevice *drm,
+               uint32_t index);
 
   DrmModeConnectorUnique connector_;
   DrmDevice *const drm_;
@@ -166,8 +183,6 @@ class DrmConnector : public PipelineBindable<DrmConnector> {
     return GetConnectorProperty(prop_name, property, /*is_optional=*/true);
   }
 
-  EdidWrapperUnique edid_wrapper_;
-
   const uint32_t index_in_res_array_;
 
   std::vector<DrmMode> modes_;
@@ -177,10 +192,13 @@ class DrmConnector : public PipelineBindable<DrmConnector> {
   DrmProperty edid_property_;
   DrmProperty colorspace_property_;
   DrmProperty content_type_property_;
+  DrmProperty content_protection_property_;
   DrmProperty min_bpc_property_;
   DrmProperty hdr_output_metadata_property_;
+  DrmProperty hdcp_content_type_property_;
 
   DrmProperty link_status_property_;
+  bool link_recovery_required_ = false;
   DrmProperty panel_orientation_;
 
   DrmProperty writeback_pixel_formats_property_;
@@ -190,4 +208,5 @@ class DrmConnector : public PipelineBindable<DrmConnector> {
   std::map<Colorspace, uint64_t> colorspace_enum_map_;
   std::map<uint64_t, PanelOrientation> panel_orientation_enum_map_;
 };
-}  // namespace android
+
+}  // namespace android::drm_hwcomposer

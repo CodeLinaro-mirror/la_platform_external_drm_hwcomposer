@@ -14,25 +14,29 @@
  * limitations under the License.
  */
 
-// NOLINTNEXTLINE(cppcoreguidelines-macro-usage)
 #define ATRACE_TAG ATRACE_TAG_GRAPHICS
-// NOLINTNEXTLINE(cppcoreguidelines-macro-usage)
-#define LOG_TAG "drmhwc"
 
 #include "DrmFbImporter.h"
 
-#include <hardware/gralloc.h>
+#include <cutils/trace.h>
+#include <drm/drm.h>
+#include <drm/drm_fourcc.h>
+#include <drm/drm_mode.h>
 #include <utils/Trace.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
+#include <cerrno>
 #include <cinttypes>
-#include <system_error>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 
+#include "bufferinfo/BufferInfo.h"
+#include "drm/DrmDevice.h"
 #include "utils/log.h"
-#include "utils/properties.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
 auto DrmFbIdHandle::CreateInstance(BufferInfo *bo, GemHandle first_gem_handle,
                                    DrmDevice &drm)
@@ -125,7 +129,10 @@ DrmFbIdHandle::~DrmFbIdHandle() {
   }
 }
 
-auto DrmFbImporter::GetOrCreateFbId(BufferInfo *bo)
+DrmFbIdHandle::DrmFbIdHandle(DrmDevice &drm) : drm_fd_(drm.GetFd()) {
+}
+
+auto DrmFbCachedImporter::GetOrCreateFbId(BufferInfo *bo)
     -> std::shared_ptr<DrmFbIdHandle> {
   /* TODO: Clean up DrmDevices and DrmFbImporter inter-dependency.
    *
@@ -172,4 +179,4 @@ auto DrmFbImporter::GetOrCreateFbId(BufferInfo *bo)
   return fb_id_handle;
 }
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

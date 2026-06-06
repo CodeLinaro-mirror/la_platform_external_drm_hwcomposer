@@ -14,18 +14,20 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
-
 #include "BufferInfoImagination.h"
 
-#include <xf86drm.h>
+#include <cutils/native_handle.h>
+#include <drm/drm_fourcc.h>
 
 #include <cerrno>
+#include <optional>
 
-#include "img_gralloc1_public.h"
+#include "bufferinfo/BufferInfo.h"
+#include "bufferinfo/BufferInfoGetter.h"
+#include "tests/test_include/img_gralloc1_public.h"
 #include "utils/log.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
 LEGACY_BUFFER_INFO_GETTER(BufferInfoImagination);
 
@@ -65,4 +67,4 @@ auto BufferInfoImagination::GetBoInfo(buffer_handle_t handle)
   return bi;
 }
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

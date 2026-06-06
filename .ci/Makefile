@@ -7,11 +7,13 @@ CLANG := clang++-19
 CLANG_TIDY := clang-tidy-19
 OUT_DIR := /tmp/drm_hwcomposer/build
 SRC_DIR := .
+ANDROID_SDK_VERSION ?= 36
+STD ?= gnu++17
 
 CXXFLAGS := -Wall -Wextra -Werror -Wno-missing-designated-field-initializers
 CXXFLAGS += -D_LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS -Wthread-safety
-CXXFLAGS += -fvisibility-inlines-hidden -std=gnu++17 -DHWC2_USE_CPP11 -DHWC2_INCLUDE_STRINGIFICATION -fno-rtti
-CXXFLAGS += --target=aarch64-linux-android35
+CXXFLAGS += -fvisibility-inlines-hidden -std=$(STD) -DHWC2_USE_CPP11 -DHWC2_INCLUDE_STRINGIFICATION -fno-rtti
+CXXFLAGS += --target=aarch64-linux-android$(ANDROID_SDK_VERSION)
 
 CXXARGS := $(shell cat $(BASE_DIR)/toolchain_wrapper/sharedlib.cppflags)
 CXXARGS := $(subst [BASE_DIR],$(BASE_DIR),$(CXXARGS))
@@ -28,8 +30,6 @@ TIDY_FILES_OVERRIDE := \
     bufferinfo/legacy/BufferInfoMinigbm.cpp:COARSE      \
     drm/DrmFbImporter.h:FINE                            \
     drm/DrmUnique.h:FINE                                \
-    hwc2_device/DrmHwcTwo.cpp:COARSE                    \
-    hwc2_device/DrmHwcTwo.h:COARSE                      \
     hwc/HwcDisplay.cpp:COARSE                           \
     hwc/HwcDisplay.h:COARSE                             \
     utils/log.h:FINE                                    \
@@ -42,9 +42,9 @@ TIDY_CHECKS_FINE := *                                   \
     -google-readability-todo                            \
     -hicpp-vararg                                       \
     -hicpp-signed-bitwise                               \
+    -hicpp-special-member-functions                     \
     -misc-const-correctness                             \
     -readability-identifier-length                      \
-    -misc-include-cleaner                               \
     -performance-enum-size                              \
     -misc-use-anonymous-namespace                       \
     -boost-use-ranges                                   \
@@ -54,6 +54,8 @@ TIDY_CHECKS_FINE := *                                   \
     -readability-redundant-member-init                  \
     -cppcoreguidelines-avoid-const-or-ref-data-members  \
     -cert-err33-c                                       \
+    -readability-redundant-inline-specifier             \
+
 
 TIDY_CHECKS_NORMAL :=                                   \
     $(TIDY_CHECKS_FINE)                                 \
@@ -96,7 +98,30 @@ clean:
 # Build
 # clang-tidy picks up gtest and gmock headers
 # IStats includes are not available in aospless
-SKIP_FILES := stats/CompositionStatsTest.cpp stats/CompositionStatsAtomReporterDesktop.cpp
+SKIP_FILES := \
+    bufferinfo/GrallocBufferCacheTest.cpp \
+    compositor/mapper/CursorLayerMapperTest.cpp \
+    compositor/mapper/ForceClientCompositionLayerMapperTest.cpp \
+    compositor/mapper/LayerCachingMapperTest.cpp \
+    compositor/mapper/LeftoverLayerMapperTest.cpp \
+    compositor/mapper/UnderlayMapperTest.cpp \
+    compositor/CompositorTestUtils.h \
+    compositor/CompositorTestUtils.cpp \
+    compositor/FlatteningControllerTests.cpp \
+    compositor/FlatteningEventAtomReporterDesktop.cpp \
+    compositor/FrameTimeHistoryTest.cpp \
+    compositor/GenericLayerMapperCompositionPlannerTest.cpp \
+    drm/DrmDisplayPipelineTest.cpp \
+    drm/DrmTestUtils.h \
+    hwc/HwcBufferCacheTest.cpp \
+    stats/CompositionStatsAtomReporterDesktop.cpp \
+    stats/CountActiveDisplaysReporterDesktop.cpp \
+    stats/DisplayConfigurationResultReporterDesktop.cpp \
+    stats/DisplayHotplugConnectModeDetectedAtomReporterDesktop.cpp \
+    stats/DisplayRefreshRatesChangedAtomReporterDesktop.cpp \
+    stats/StatsTest.cpp \
+    utils/BacklightControllerTest.cpp \
+    utils/SysfsBacklightControllerTest.cpp \
 
 BUILD_FILES_AUTO := $(shell find -L $(SRC_DIR) -not -path '*/\.*' -not -path '*/tests/test_include/*' -path '*.cpp')
 SKIP_FILES_path := $(foreach file,$(SKIP_FILES),$(SRC_DIR)/$(file))

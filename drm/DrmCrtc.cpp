@@ -14,18 +14,21 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
-
 #include "DrmCrtc.h"
 
-#include <utils/log.h>
-#include <xf86drmMode.h>
+#include <drm_mode.h>
 
 #include <cstdint>
+#include <memory>
+#include <utility>
 
-#include "DrmDevice.h"
+#include "drm/DrmDevice.h"
+#include "drm/DrmProperty.h"
+#include "drm/DrmUnique.h"
+#include "drm/ResourceManager.h"
+#include "utils/log.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
 static int GetCrtcProperty(const DrmDevice &dev, const DrmCrtc &crtc,
                            const char *prop_name, DrmProperty *property) {
@@ -61,12 +64,14 @@ auto DrmCrtc::CreateInstance(DrmDevice &dev, uint32_t crtc_id, uint32_t index)
     return {};
   }
 
-  ret = GetCrtcProperty(dev, *c, "CTM", &c->ctm_property_);
-  if (ret != 0) {
-    ALOGV("Missing optional CTM property");
+  if (!dev.GetResMan().UseColorPipeline()) {
+    ret = GetCrtcProperty(dev, *c, "CTM", &c->ctm_property_);
+    if (ret != 0) {
+      ALOGV("Missing optional CTM property");
+    }
   }
 
   return c;
 }
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

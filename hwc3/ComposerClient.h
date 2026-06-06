@@ -16,23 +16,70 @@
 
 #pragma once
 
-#include <memory>
+#if __ANDROID_API__ >= 36
+#include <aidl/android/hardware/drm/HdcpLevels.h>
+#include <aidl/android/hardware/graphics/composer3/Luts.h>
+#endif
+#include <aidl/android/hardware/graphics/common/Dataspace.h>
+#include <aidl/android/hardware/graphics/common/DisplayDecorationSupport.h>
+#include <aidl/android/hardware/graphics/common/Hdr.h>
+#include <aidl/android/hardware/graphics/common/HdrConversionCapability.h>
+#include <aidl/android/hardware/graphics/common/HdrConversionStrategy.h>
+#include <aidl/android/hardware/graphics/common/PixelFormat.h>
+#include <aidl/android/hardware/graphics/common/Transform.h>
+#include <aidl/android/hardware/graphics/composer3/BnComposerClient.h>
+#include <aidl/android/hardware/graphics/composer3/ClientTarget.h>
+#include <aidl/android/hardware/graphics/composer3/ClockMonotonicTimestamp.h>
+#include <aidl/android/hardware/graphics/composer3/ColorMode.h>
+#include <aidl/android/hardware/graphics/composer3/CommandResultPayload.h>
+#include <aidl/android/hardware/graphics/composer3/ContentType.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayAttribute.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayBrightness.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayCapability.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayCommand.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayConfiguration.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayConnectionType.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayContentSample.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayContentSamplingAttributes.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayIdentification.h>
+#include <aidl/android/hardware/graphics/composer3/FormatColorComponent.h>
+#include <aidl/android/hardware/graphics/composer3/HdrCapabilities.h>
+#include <aidl/android/hardware/graphics/composer3/IComposerCallback.h>
+#include <aidl/android/hardware/graphics/composer3/LayerCommand.h>
+#include <aidl/android/hardware/graphics/composer3/OverlayProperties.h>
+#include <aidl/android/hardware/graphics/composer3/PerFrameMetadataKey.h>
+#include <aidl/android/hardware/graphics/composer3/PowerMode.h>
+#include <aidl/android/hardware/graphics/composer3/ReadbackBufferAttributes.h>
+#include <aidl/android/hardware/graphics/composer3/RenderIntent.h>
+#include <aidl/android/hardware/graphics/composer3/VirtualDisplay.h>
+#include <aidl/android/hardware/graphics/composer3/VsyncPeriodChangeConstraints.h>
+#include <aidl/android/hardware/graphics/composer3/VsyncPeriodChangeTimeline.h>
+#include <android/binder_auto_utils.h>
 
-#include "aidl/android/hardware/graphics/composer3/BnComposerClient.h"
-#include "aidl/android/hardware/graphics/composer3/LayerCommand.h"
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
 #include "hwc/HwcLayer.h"
-#include "hwc3/CommandResultWriter.h"
-#include "hwc3/Utils.h"
-#include "utils/Mutex.h"
 
 using AidlHdcpLevels = aidl::android::hardware::drm::HdcpLevels;
 using AidlPixelFormat = aidl::android::hardware::graphics::common::PixelFormat;
 using AidlNativeHandle = aidl::android::hardware::common::NativeHandle;
 
-namespace android {
-class CompositionStatsPoller;
+namespace android::drm_hwcomposer {
+class StatsPoller;
 class HwcDisplay;
-}  // namespace android
+}  // namespace android::drm_hwcomposer
+
+namespace aidl::android::hardware::graphics::composer3 {
+class CommandResultWriter;
+
+namespace hwc3 {
+enum class Error;
+}  // namespace hwc3
+}  // namespace aidl::android::hardware::graphics::composer3
 
 namespace aidl::android::hardware::graphics::composer3::impl {
 using AidlColorMode = ColorMode;
@@ -151,18 +198,20 @@ class ComposerClient : public BnComposerClient {
   ndk::ScopedAStatus startHdcpNegotiation(
       int64_t display, const drm::HdcpLevels& levels) override;
   ndk::ScopedAStatus getMaxLayerPictureProfiles(int64_t display,
-                                                int32_t* maxProfiles) override;
-  ndk::ScopedAStatus getLuts(int64_t, const std::vector<Buffer>&,
+                                                int32_t* max_profiles) override;
+  ndk::ScopedAStatus getLuts(int64_t display,
+                             const std::vector<Buffer>& buffers,
                              std::vector<Luts>* out_luts) override;
+  ndk::ScopedAStatus getDisplayKnownVsyncSample(int64_t display, VsyncSample* sample) override;
 #endif
 
  protected:
   ::ndk::SpAIBinder createBinder() override;
 
  private:
-  hwc3::Error ImportLayerBuffer(int64_t display_handle, int64_t layer_id,
-                                const Buffer& buffer,
-                                ::android::HwcLayer::Buffer* out_buffer);
+  hwc3::Error ImportLayerBuffer(
+      int64_t display_handle, int64_t layer_id, const Buffer& buffer,
+      ::android::drm_hwcomposer::HwcLayer::Buffer* out_buffer);
 
   // Layer commands
   void DispatchLayerCommand(int64_t display_handle,
@@ -174,14 +223,16 @@ class ComposerClient : public BnComposerClient {
                                      const ClientTarget& command);
   void ExecuteSetDisplayOutputBuffer(int64_t display_handle,
                                      const Buffer& buffer);
+  void ExecuteSetDisplayBrightness(int64_t display_handle,
+                                   const DisplayBrightness& brightness);
 
-  ::android::HwcDisplay* GetDisplay(int64_t display_handle);
+  ::android::drm_hwcomposer::HwcDisplay* GetDisplay(int64_t display_handle);
 
   std::unique_ptr<CommandResultWriter> cmd_result_writer_;
 
   std::unique_ptr<DrmHwcThree> hwc_;
 
-  std::unique_ptr<::android::CompositionStatsPoller> stats_poller_;
+  std::unique_ptr<::android::drm_hwcomposer::StatsPoller> stats_poller_;
 };
 
 }  // namespace aidl::android::hardware::graphics::composer3::impl

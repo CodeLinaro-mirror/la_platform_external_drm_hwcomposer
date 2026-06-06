@@ -14,18 +14,20 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
-
 #include "DrmEncoder.h"
 
 #include <xf86drmMode.h>
 
 #include <cstdint>
+#include <memory>
+#include <utility>
 
-#include "DrmDevice.h"
+#include "drm/DrmCrtc.h"
+#include "drm/DrmDevice.h"
+#include "drm/DrmUnique.h"
 #include "utils/log.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
 auto DrmEncoder::CreateInstance(DrmDevice &dev, uint32_t encoder_id,
                                 uint32_t index) -> std::unique_ptr<DrmEncoder> {
@@ -38,4 +40,12 @@ auto DrmEncoder::CreateInstance(DrmDevice &dev, uint32_t encoder_id,
   return std::unique_ptr<DrmEncoder>(new DrmEncoder(std::move(e), index));
 }
 
-}  // namespace android
+bool DrmEncoder::CanClone(DrmEncoder &encoder) {
+  return (enc_->possible_clones & (1 << encoder.GetIndexInResArray())) != 0;
+}
+
+bool DrmEncoder::SupportsCrtc(DrmCrtc &crtc) {
+  return (enc_->possible_crtcs & (1 << crtc.GetIndexInResArray())) != 0;
+}
+
+}  // namespace android::drm_hwcomposer

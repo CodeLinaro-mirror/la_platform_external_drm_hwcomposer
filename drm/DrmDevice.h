@@ -16,26 +16,37 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
-#include <map>
+#include <memory>
 #include <optional>
-#include <tuple>
+#include <string>
+#include <utility>
+#include <vector>
 
-#include "DrmConnector.h"
-#include "DrmCrtc.h"
-#include "DrmEncoder.h"
-#include "bufferinfo/BufferInfo.h"
+#include "drm/AtomicCommitSink.h"
+#include "drm/DrmUnique.h"
 #include "utils/fd.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
+struct AtomicCommitArgs;
+struct BufferInfo;
+class DrmConnector;
+class DrmCrtc;
+class DrmEncoder;
 class DrmFbImporter;
 class DrmPlane;
+class DrmProperty;
 class ResourceManager;
+class HwcDisplay;
 
 class DrmDevice {
+  friend class FakeDrmDevice;
+  friend class FakeCompositorDrmDevice;
+
  public:
-  ~DrmDevice() = default;
+  ~DrmDevice();
 
   static auto CreateInstance(std::string const &path, ResourceManager *res_man,
                              uint32_t index) -> std::unique_ptr<DrmDevice>;
@@ -50,6 +61,10 @@ class DrmDevice {
 
   auto &GetResMan() {
     return *res_man_;
+  }
+
+  auto &GetAtomicCommitSink() {
+    return *atomic_commit_sink_;
   }
 
   auto GetConnectors() -> const std::vector<std::unique_ptr<DrmConnector>> &;
@@ -72,7 +87,7 @@ class DrmDevice {
 
   std::string GetName() const;
 
-  auto RegisterUserPropertyBlob(void *data, size_t length) const
+  auto RegisterUserPropertyBlob(const void *data, size_t length) const
       -> DrmModeUserPropertyBlobUnique;
 
   auto HasAddFb2ModifiersSupport() const {
@@ -82,29 +97,13 @@ class DrmDevice {
   auto CreateBufferForModeset(uint32_t width, uint32_t height)
       -> std::optional<BufferInfo>;
 
-  auto &GetDrmFbImporter() {
+  auto &GetDefaultFbImporter() {
     return *drm_fb_importer_;
   }
 
-  auto FindCrtcById(uint32_t id) const -> DrmCrtc * {
-    for (const auto &crtc : crtcs_) {
-      if (crtc->GetId() == id) {
-        return crtc.get();
-      }
-    };
+  DrmCrtc *FindCrtcById(uint32_t id) const;
 
-    return nullptr;
-  }
-
-  auto FindEncoderById(uint32_t id) const -> DrmEncoder * {
-    for (const auto &enc : encoders_) {
-      if (enc->GetId() == id) {
-        return enc.get();
-      }
-    };
-
-    return nullptr;
-  }
+  DrmEncoder *FindEncoderById(uint32_t id) const;
 
   int GetProperty(uint32_t obj_id, uint32_t obj_type, const char *prop_name,
                   DrmProperty *property) const;
@@ -113,11 +112,13 @@ class DrmDevice {
     return cap_cursor_size_;
   }
 
-  auto RefreshConnectors() -> void;
+  auto RefreshConnectors() -> std::vector<std::unique_ptr<DrmConnector>>;
+  auto ResetConnectorsAndCrtcs() -> void;
 
  private:
   explicit DrmDevice(ResourceManager *res_man, uint32_t index);
   auto Init(const char *path) -> int;
+  auto IsConnectorAllowed(DrmConnector &conn) const -> bool;
 
   static auto IsKMSDev(const char *path) -> bool;
 
@@ -126,6 +127,7 @@ class DrmDevice {
 
   std::vector<std::unique_ptr<DrmConnector>> connectors_;
   std::vector<std::unique_ptr<DrmConnector>> writeback_connectors_;
+  std::vector<std::unique_ptr<DrmConnector>> ignored_connectors_;
   std::vector<std::unique_ptr<DrmEncoder>> encoders_;
   std::vector<std::unique_ptr<DrmCrtc>> crtcs_;
   std::vector<std::unique_ptr<DrmPlane>> planes_;
@@ -137,8 +139,11 @@ class DrmDevice {
   bool HasAddFb2ModifiersSupport_{};
 
   std::unique_ptr<DrmFbImporter> drm_fb_importer_;
+  std::unique_ptr<AtomicCommitSink> atomic_commit_sink_;
 
   ResourceManager *const res_man_;
+
+  bool external_displays_enabled_;
 };
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

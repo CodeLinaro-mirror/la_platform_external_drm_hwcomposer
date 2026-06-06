@@ -14,13 +14,13 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
-
 #include "CompositionStatsAtomReporter.h"
+
+#include <memory>
 
 #include "utils/log.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
 std::unique_ptr<CompositionStatsAtomReporter>
 CompositionStatsAtomReporter::Create() {
@@ -28,4 +28,4 @@ CompositionStatsAtomReporter::Create() {
   return {};
 }
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

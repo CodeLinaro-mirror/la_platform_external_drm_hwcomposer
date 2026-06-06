@@ -14,29 +14,103 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
-
 #include "DrmPlane.h"
+
+#include <drm/drm_mode.h>
+#include <xf86drmMode.h>
 
 #include <algorithm>
 #include <cerrno>
 #include <cinttypes>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <tuple>
+#include <utility>
+#include <vector>
 
-#include "DrmDevice.h"
 #include "bufferinfo/BufferInfoGetter.h"
 #include "compositor/LayerData.h"
+#include "drm/DrmColorOp.h"
+#include "drm/DrmCrtc.h"
+#include "drm/DrmDevice.h"
+#include "drm/DrmFbImporter.h"
+#include "drm/DrmUnique.h"
+#include "drm/ResourceManager.h"
 #include "utils/log.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
 namespace {
 // Ensure that |src| does not exceed the bounds of the buffer.
-void ClipSourceCrop(SrcRectInfo::FRect &src, const BufferInfo &buffer_info) {
+void ClipSourceCrop(FRect &src, const BufferInfo &buffer_info) {
   src.left = std::max(src.left, 0.F);
   src.top = std::max(src.top, 0.F);
   src.right = std::min(src.right, static_cast<float>(buffer_info.width));
   src.bottom = std::min(src.bottom, static_cast<float>(buffer_info.height));
+}
+
+/*
+ * Checks that the available color pipeline has gamma, degamma and ctm color
+ * operations.
+ */
+bool VerifyColorPipeline(
+    DrmColorPipeline &color_pipeline,
+    std::map<uint64_t, ColorOpType> &color_op_type_enum_map) {
+  if (color_pipeline.color_ops.empty() || color_op_type_enum_map.empty()) {
+    return false;
+  }
+
+  ColorOpType type = ColorOpType::kMatrix3x4;
+  auto is_type = [&color_op_type_enum_map, &type](const auto &c) {
+    return color_op_type_enum_map.at(
+               c->GetTypeProperty().GetValue().value_or(0)) == type;
+  };
+
+  // Verify one 3x4 CTM operation is present
+  if (std::count_if(color_pipeline.color_ops.begin(),
+                    color_pipeline.color_ops.end(), is_type) != 1) {
+    return false;
+  };
+
+  // Verify two 1D LUT operations are present
+  type = ColorOpType::k1DLut;
+  if (std::count_if(color_pipeline.color_ops.begin(),
+                    color_pipeline.color_ops.end(), is_type) != 2) {
+    return false;
+  };
+
+  // The first 1D LUT we encounter should be degamma, second is gamma
+  bool is_degamma = true;
+  for (const auto &color_op : color_pipeline.color_ops) {
+    const auto type = color_op->GetTypeProperty().GetValue().value_or(0);
+    if (color_op_type_enum_map.at(type) == ColorOpType::k1DLut) {
+      // Extract LUT size information
+      if (!color_op->GetSizeProperty() ||
+          !color_op->GetSizeProperty().IsRange() ||
+          !color_op->GetSizeProperty().GetValue().has_value()) {
+        ALOGE("Failed to get SIZE property on %s",
+              color_op->DumpState().c_str());
+        return false;
+      }
+
+      if (is_degamma) {
+        color_pipeline.degamma_lut_size = color_op->GetSizeProperty()
+                                              .GetValue()
+                                              .value_or(0);
+      } else {
+        color_pipeline.gamma_lut_size = color_op->GetSizeProperty()
+                                            .GetValue()
+                                            .value_or(0);
+      }
+      is_degamma = !is_degamma;
+    }
+  }
+
+  return true;
 }
 }  // namespace
 
@@ -58,6 +132,7 @@ auto DrmPlane::CreateInstance(DrmDevice &dev, uint32_t plane_id)
   return plane;
 }
 
+// NOLINTBEGIN(readability-function-cognitive-complexity)
 int DrmPlane::Init() {
   // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
   formats_ = {plane_->formats, plane_->formats + plane_->count_formats};
@@ -117,17 +192,17 @@ int DrmPlane::Init() {
 
   GetPlaneProperty("IN_FENCE_FD", in_fence_fd_property_, Presence::kOptional);
 
-  if (HasNonRgbFormat()) {
+  if (!drm_->GetResMan().UseColorPipeline() && HasNonRgbFormat()) {
     if (GetPlaneProperty("COLOR_ENCODING", color_encoding_property_,
                          Presence::kOptional)) {
       color_encoding_property_.AddEnumToMap("ITU-R BT.709 YCbCr",
-                                            BufferColorSpace::kItuRec709,
+                                            BufferColorEncoding::kItuRec709,
                                             color_encoding_enum_map_);
       color_encoding_property_.AddEnumToMap("ITU-R BT.601 YCbCr",
-                                            BufferColorSpace::kItuRec601,
+                                            BufferColorEncoding::kItuRec601,
                                             color_encoding_enum_map_);
       color_encoding_property_.AddEnumToMap("ITU-R BT.2020 YCbCr",
-                                            BufferColorSpace::kItuRec2020,
+                                            BufferColorEncoding::kItuRec2020,
                                             color_encoding_enum_map_);
     }
 
@@ -142,6 +217,57 @@ int DrmPlane::Init() {
     }
   }
 
+  if (drm_->GetResMan().UseColorPipeline() && type_ != DRM_PLANE_TYPE_CURSOR) {
+    // Reject planes without color pipeline API
+    if (!GetPlaneProperty("COLOR_PIPELINE", color_pipeline_property_,
+                          Presence::kOptional)) {
+      ALOGW("Plane[%d] does not support COLOR_PIPELINE. Rejecting.",
+            plane_->plane_id);
+      return -ENOTSUP;
+    }
+
+    // Get color pipeline start nodes
+    const auto color_pipelines = color_pipeline_property_.GetEnumValues();
+    for (const uint64_t &color_pipeline_start_id : color_pipelines) {
+      int color_op_index = 0;
+      uint64_t color_op_id = color_pipeline_start_id;
+
+      // Map all color ops in the pipeline
+      while (color_op_id > 0) {
+        auto color_op = DrmColorOp::CreateInstance(*drm_, color_op_id,
+                                                   color_op_index++);
+        if (!color_op) {
+          ALOGW("Found invalid color op with id %" PRIu64, color_op_id);
+          break;
+        }
+        color_op_id = color_op->GetNextProperty().GetValue().value_or(0);
+        color_pipeline_.color_ops.push_back(std::move(color_op));
+      }
+
+      // Populate color op types mapping
+      if (!color_pipeline_.color_ops.empty()) {
+        const auto &color_op = color_pipeline_.color_ops.front();
+        color_op->GetTypeProperty()
+            .AddEnumToMapReverse("3x4 Matrix", ColorOpType::kMatrix3x4,
+                                 color_op_type_enum_map_);
+        color_op->GetTypeProperty()
+            .AddEnumToMapReverse("1D LUT", ColorOpType::k1DLut,
+                                 color_op_type_enum_map_);
+        color_op->GetTypeProperty()
+            .AddEnumToMapReverse("1D LUT Multi Segmented",
+                                 ColorOpType::k1DLutMultiSegmented,
+                                 color_op_type_enum_map_);
+      }
+
+      // Verify all necessary color ops are present
+      if (!VerifyColorPipeline(color_pipeline_, color_op_type_enum_map_)) {
+        color_pipeline_.color_ops.clear();
+      } else {
+        break;
+      }
+    }
+  }
+
   if (type_ == DRM_PLANE_TYPE_CURSOR &&
       GetPlaneProperty("SIZE_HINTS", size_hints_property_,
                        Presence::kOptional)) {
@@ -153,6 +279,7 @@ int DrmPlane::Init() {
 
   return 0;
 }
+// NOLINTEND(readability-function-cognitive-complexity)
 
 bool DrmPlane::IsCrtcSupported(const DrmCrtc &crtc) const {
   auto crtc_prop_optval = crtc_property_.GetValue();
@@ -196,7 +323,7 @@ static uint64_t ToDrmRotation(LayerTransform transform) {
   return rotation;
 }
 
-bool DrmPlane::IsValidForLayer(LayerData *layer) {
+bool DrmPlane::IsValidForLayer(const LayerData *layer) {
   if (layer == nullptr || !layer->bi) {
     ALOGE("%s: Invalid parameters", __func__);
     return false;
@@ -294,10 +421,25 @@ auto DrmPlane::AtomicSetState(drmModeAtomicReq &pset, LayerData &layer,
   auto src = opt_src.value();
 
   if (type_ == DRM_PLANE_TYPE_CURSOR) {
+    // Calculate scaling factors in each direction so that they can be
+    // preserved.
+    const float hscale = src.Width() / static_cast<float>(disp.Width());
+    const float vscale = src.Height() / static_cast<float>(disp.Height());
+    // Panning (i.e. non-zero src position) is not permitted with cursor plane.
+    // Shift the display frame in the opposite direction to position the cursor
+    // correctly. Then clear the src position.
+    disp.left -= static_cast<int>(src.left);
+    disp.top -= static_cast<int>(src.top);
+    src.left = 0.0F;
+    src.top = 0.0F;
+    // Force the display frame to occupy the full buffer, so that its size is
+    // known to be compatible with cursor plane restrictions.
     disp.right = disp.left + static_cast<int>(layer.bi->width);
     disp.bottom = disp.top + static_cast<int>(layer.bi->height);
-    src = {0, 0, static_cast<float>(layer.bi->width),
-           static_cast<float>(layer.bi->height)};
+    // Resize the src rect to preserve the original scaling factor relative to
+    // the new disp size.
+    src.right = hscale * static_cast<float>(disp.Width());
+    src.bottom = vscale * static_cast<float>(disp.Height());
   }
 
   // Clip the source crop rect to ensure it does not exceed the bounds of the
@@ -308,12 +450,12 @@ auto DrmPlane::AtomicSetState(drmModeAtomicReq &pset, LayerData &layer,
       !fb_property_.AtomicSet(pset, layer.fb->GetFbId()) ||
       !crtc_x_property_.AtomicSet(pset, disp.left) ||
       !crtc_y_property_.AtomicSet(pset, disp.top) ||
-      !crtc_w_property_.AtomicSet(pset, disp.right - disp.left) ||
-      !crtc_h_property_.AtomicSet(pset, disp.bottom - disp.top) ||
+      !crtc_w_property_.AtomicSet(pset, disp.Width()) ||
+      !crtc_h_property_.AtomicSet(pset, disp.Height()) ||
       !src_x_property_.AtomicSet(pset, To1616FixPt(src.left)) ||
       !src_y_property_.AtomicSet(pset, To1616FixPt(src.top)) ||
-      !src_w_property_.AtomicSet(pset, To1616FixPt(src.right - src.left)) ||
-      !src_h_property_.AtomicSet(pset, To1616FixPt(src.bottom - src.top))) {
+      !src_w_property_.AtomicSet(pset, To1616FixPt(src.Width())) ||
+      !src_h_property_.AtomicSet(pset, To1616FixPt(src.Height()))) {
     return -EINVAL;
   }
 
@@ -334,16 +476,19 @@ auto DrmPlane::AtomicSetState(drmModeAtomicReq &pset, LayerData &layer,
     return -EINVAL;
   }
 
-  if (color_encoding_enum_map_.count(layer.bi->color_space) != 0 &&
-      !color_encoding_property_.AtomicSet(pset, color_encoding_enum_map_.at(
-                                                    layer.bi->color_space))) {
-    return -EINVAL;
-  }
+  if (!drm_->GetResMan().UseColorPipeline()) {
+    if (color_encoding_enum_map_.count(layer.bi->color_encoding) != 0 &&
+        !color_encoding_property_.AtomicSet(pset,
+                                            color_encoding_enum_map_.at(
+                                                layer.bi->color_encoding))) {
+      return -EINVAL;
+    }
 
-  if (color_range_enum_map_.count(layer.bi->sample_range) != 0 &&
-      !color_range_property_.AtomicSet(pset, color_range_enum_map_.at(
-                                                 layer.bi->sample_range))) {
-    return -EINVAL;
+    if (color_range_enum_map_.count(layer.bi->sample_range) != 0 &&
+        !color_range_property_.AtomicSet(pset, color_range_enum_map_.at(
+                                                   layer.bi->sample_range))) {
+      return -EINVAL;
+    }
   }
 
   if (fb_damage_clips_property_) {
@@ -378,8 +523,121 @@ auto DrmPlane::AtomicSetState(drmModeAtomicReq &pset, LayerData &layer,
 }
 
 auto DrmPlane::AtomicDisablePlane(drmModeAtomicReq &pset) -> int {
-  if (!crtc_property_.AtomicSet(pset, 0) || !fb_property_.AtomicSet(pset, 0)) {
+  // FIXME: to check whether needs to reset other properties as well.
+  if (!crtc_property_.AtomicSet(pset, 0) || !fb_property_.AtomicSet(pset, 0) ||
+      !crtc_x_property_.AtomicSet(pset, 0) ||
+      !crtc_y_property_.AtomicSet(pset, 0) ||
+      !crtc_w_property_.AtomicSet(pset, 0) ||
+      !crtc_h_property_.AtomicSet(pset, 0) ||
+      !src_x_property_.AtomicSet(pset, 0) ||
+      !src_y_property_.AtomicSet(pset, 0) ||
+      !src_w_property_.AtomicSet(pset, 0) ||
+      !src_h_property_.AtomicSet(pset, 0)) {
     return -EINVAL;
+  }
+
+  return 0;
+}
+
+// NOLINTNEXTLINE (readability-function-cognitive-complexity)
+auto DrmPlane::AtomicSetColorPipeline(
+    drmModeAtomicReq &pset, DrmModeUserPropertyBlobUnique &ctm_blob,
+    DrmModeUserPropertyBlobUnique &degamma_lut_blob,
+    DrmModeUserPropertyBlobUnique &gamma_lut_blob) const -> int {
+  if (!drm_->GetResMan().UseColorPipeline()) {
+    return 0;
+  }
+
+  // Clear incompatible properties
+  if (color_encoding_property_ &&
+      !color_encoding_property_.AtomicSet(pset, 0)) {
+    return -EINVAL;
+  }
+  if (color_range_property_ && !color_range_property_.AtomicSet(pset, 0)) {
+    return -EINVAL;
+  }
+
+  if (!color_pipeline_property_) {
+    return 0;
+  }
+
+  if (color_pipeline_.color_ops.empty()) {
+    ALOGW("color_pipeline_ is empty");
+    return 0;
+  }
+
+  uint64_t color_op_id = color_pipeline_.color_ops.front()->GetId();
+  if (!color_pipeline_property_.AtomicSet(pset, color_op_id)) {
+    ALOGE("Failed to set COLOR_PIPELINE to %" PRIu64, color_op_id);
+    return -EINVAL;
+  }
+
+  // The first 1D LUT we encounter should be degamma, second is gamma
+  bool is_degamma_color_op = true;
+  for (const auto &color_op : color_pipeline_.color_ops) {
+    switch (color_op_type_enum_map_.at(
+        (color_op->GetTypeProperty().GetValue().value_or(0)))) {
+      case ColorOpType::kMatrix3x4:
+        if (ctm_blob) {  // Set 3x4 CTM
+          if (!color_op->SetBypassValue(pset, /*bypass=*/false)) {
+            ALOGE("Failed to set BYPASS property on %s",
+                  color_op->DumpState().c_str());
+            return -EINVAL;
+          }
+          if (!color_op->GetDataProperty().AtomicSet(pset, *ctm_blob)) {
+            ALOGE("Failed to set DATA property on %s",
+                  color_op->DumpState().c_str());
+            return -EINVAL;
+          }
+        } else {  // Bypass
+          if (!color_op->SetBypassValue(pset, /*bypass=*/true)) {
+            ALOGE("Failed to set BYPASS property on %s",
+                  color_op->DumpState().c_str());
+            return -EINVAL;
+          }
+        }
+        break;
+      case ColorOpType::k1DLut:
+        if (is_degamma_color_op && degamma_lut_blob) {  // Set Degamma
+          if (!color_op->SetBypassValue(pset, /*bypass=*/false)) {
+            ALOGE("Failed to set BYPASS property on %s",
+                  color_op->DumpState().c_str());
+            return -EINVAL;
+          }
+          if (!color_op->GetDataProperty().AtomicSet(pset, *degamma_lut_blob)) {
+            ALOGE("Failed to set DATA property on %s",
+                  color_op->DumpState().c_str());
+            return -EINVAL;
+          }
+        } else if (!is_degamma_color_op && gamma_lut_blob) {  // Set Gamma
+          if (!color_op->SetBypassValue(pset, /*bypass=*/false)) {
+            ALOGE("Failed to set BYPASS property on %s",
+                  color_op->DumpState().c_str());
+            return -EINVAL;
+          }
+          if (!color_op->GetDataProperty().AtomicSet(pset, *gamma_lut_blob)) {
+            ALOGE("Failed to set DATA property on %s",
+                  color_op->DumpState().c_str());
+            return -EINVAL;
+          }
+        } else {  // Bypass
+          if (!color_op->SetBypassValue(pset, /*bypass=*/true)) {
+            ALOGE("Failed to set BYPASS property on %s",
+                  color_op->DumpState().c_str());
+            return -EINVAL;
+          }
+        }
+        is_degamma_color_op = !is_degamma_color_op;
+        break;
+      case ColorOpType::k1DLutMultiSegmented:
+        [[fallthrough]];
+      default:
+        if (!color_op->SetBypassValue(pset, /*bypass=*/true)) {
+          ALOGE("Failed to set BYPASS property on %s",
+                color_op->DumpState().c_str());
+          return -EINVAL;
+        }
+    }
   }
 
   return 0;
@@ -403,4 +661,4 @@ auto DrmPlane::GetPlaneProperty(const char *prop_name, DrmProperty &property,
   return true;
 }
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

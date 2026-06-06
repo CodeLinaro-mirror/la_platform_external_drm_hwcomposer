@@ -14,19 +14,19 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
-
 #include "BufferInfoMaliMeson.h"
 
-#include <xf86drm.h>
-#include <xf86drmMode.h>
+#include <cutils/native_handle.h>
+#include <drm/drm_fourcc.h>
 
-#include <cinttypes>
+#include <cstdint>
+#include <optional>
 
-#include "gralloc_priv.h"
-#include "utils/log.h"
+#include "bufferinfo/BufferInfo.h"
+#include "bufferinfo/BufferInfoGetter.h"
+#include "tests/test_include/gralloc_priv.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
 LEGACY_BUFFER_INFO_GETTER(BufferInfoMaliMeson);
 
@@ -89,4 +89,4 @@ auto BufferInfoMaliMeson::GetBoInfo(buffer_handle_t handle)
   return bi;
 }
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

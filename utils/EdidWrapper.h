@@ -16,23 +16,42 @@
 
 #pragma once
 
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
 #if HAS_LIBDISPLAY_INFO
 extern "C" {
-#include <libdisplay-info/edid.h>
 #include <libdisplay-info/info.h>
 }
-#endif
 
-#include <ui/GraphicTypes.h>
+#include <memory>
+
+#include "drm/DrmUnique.h"
+#endif  // HAS_LIBDISPLAY_INFO
 
 #include "compositor/DisplayInfo.h"
-#include "drm/DrmUnique.h"
 
-namespace android {
+namespace aidl::android::hardware::graphics::common {
+enum class Hdr;
+}  // namespace aidl::android::hardware::graphics::common
+
+namespace android::ui {
+using aidl::android::hardware::graphics::common::Hdr;
+}  // namespace android::ui
+
+namespace android::drm_hwcomposer {
 
 // Stub wrapper class for edid parsing
 class EdidWrapper {
  public:
+  struct VendorProductInfo {
+    std::string make;
+    std::string model;
+    int32_t year;
+  };
+
   EdidWrapper() = default;
   EdidWrapper(const EdidWrapper &) = delete;
   virtual ~EdidWrapper() = default;
@@ -40,17 +59,25 @@ class EdidWrapper {
   virtual void GetSupportedHdrTypes(std::vector<ui::Hdr> &types) {
     types.clear();
   };
+  virtual void GetHdrLuminance(float * /*max_luminance*/,
+                               float * /*max_average_luminance*/,
+                               float * /*min_luminance*/) {};
   virtual void GetHdrCapabilities(std::vector<ui::Hdr> &types,
-                                  float * /*max_luminance*/,
-                                  float * /*max_average_luminance*/,
-                                  float * /*min_luminance*/) {
+                                  float *max_luminance,
+                                  float *max_average_luminance,
+                                  float *min_luminance) {
     GetSupportedHdrTypes(types);
+    GetHdrLuminance(max_luminance, max_average_luminance, min_luminance);
   };
   virtual void GetColorModes(std::vector<ColorMode> &color_modes) {
     color_modes.clear();
   };
   virtual auto GetBoundsMm() -> std::pair<int32_t, int32_t> {
     return {-1, -1};
+  }
+
+  virtual VendorProductInfo GetVendorProductInfo() const {
+    return VendorProductInfo{};
   }
 };
 
@@ -67,6 +94,9 @@ class LibdisplayEdidWrapper final : public EdidWrapper {
 
   void GetSupportedHdrTypes(std::vector<ui::Hdr> &types) override;
 
+  void GetHdrLuminance(float *max_luminance, float *max_average_luminance,
+                       float *min_luminance) override;
+
   void GetHdrCapabilities(std::vector<ui::Hdr> &types,
                           float *max_luminance,
                           float *max_average_luminance,
@@ -76,6 +106,8 @@ class LibdisplayEdidWrapper final : public EdidWrapper {
 
   auto GetBoundsMm() -> std::pair<int32_t, int32_t> override;
 
+  VendorProductInfo GetVendorProductInfo() const override;
+
  private:
   LibdisplayEdidWrapper(di_info *info) : info_(std::move(info)) {
   }
@@ -84,4 +116,4 @@ class LibdisplayEdidWrapper final : public EdidWrapper {
 };
 #endif
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

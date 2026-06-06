@@ -16,99 +16,102 @@
 
 #pragma once
 
-#include <pthread.h>
+#include <android-base/thread_annotations.h>
 
+#include <condition_variable>
+#include <cstddef>
 #include <memory>
-#include <optional>
+#include <mutex>
 #include <queue>
+#include <thread>
+#include <vector>
 
-#include "compositor/DisplayInfo.h"
-#include "compositor/DrmKmsPlan.h"
 #include "compositor/LayerData.h"
-#include "drm/DrmPlane.h"
-#include "drm/ResourceManager.h"
-#include "drm/VSyncWorker.h"
+#include "drm/AtomicStateManager.h"
+#include "drm/DrmDisplayPipeline.h"
+#include "drm/DrmUnique.h"
+#include "utils/ColorUtil.h"
+#include "utils/fd.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
-// Collection of kms objects that were committed to the kernel. There must be
-// a userspace handle to keep these from being removed/unregistered until the
-// commit that used them is no longer being presented.
-struct KmsObjects {
-  /* We have to hold a reference to framebuffer while displaying it ,
-   * otherwise picture will blink */
-  std::vector<std::shared_ptr<DrmFbIdHandle>> framebuffers;
-  std::vector<DrmModeUserPropertyBlobUnique> blobs;
-};
+template <typename T>
+class BindingOwner;
 
-struct KmsState {
-  /* Required to cleanup unused planes */
-  std::vector<std::shared_ptr<BindingOwner<DrmPlane>>> used_planes;
+class IDrmFbIdHandle;
+class DrmPlane;
 
-  /* To avoid setting the inactive state twice, which will fail the commit */
-  bool crtc_active_state{};
-};
-
-struct AtomicCommitArgs {
-  /* inputs. All fields are optional, but at least one has to be specified */
-  bool test_only = false;
-  bool blocking = false;
-  bool teardown = false;
-  bool seamless = false;
-  std::optional<DrmMode> display_mode;
-  std::optional<bool> active;
-  std::shared_ptr<DrmKmsPlan> composition;
-  std::shared_ptr<drm_color_ctm> color_matrix;
-  std::optional<Colorspace> colorspace;
-  std::optional<ContentType> content_type;
-  std::shared_ptr<hdr_output_metadata> hdr_metadata;
-  std::optional<int32_t> min_bpc;
-
-  std::shared_ptr<DrmFbIdHandle> writeback_fb;
-  SharedFd writeback_release_fence;
-
-  /* out */
-  KmsState new_frame_state;
-  KmsObjects used_kms_objects;
-  SharedFd out_writeback_complete_fence;
-  SharedFd out_fence;
-  // Shared FD can't be initiallized to an invalid value, for now we keep
-  // the address separate from the FD for initialization.
-  // TODO: look into adding support for invalid fences.
-  int wb_fence_address = -1;
-  int out_fence_address = -1;
-
-  /* helpers */
-  auto HasInputs() const -> bool {
-    return display_mode || active || composition;
-  }
-};
-
-class DrmAtomicStateManager {
+class DrmAtomicStateManager : public AtomicStateManager {
  public:
   static auto CreateInstance(DrmDisplayPipeline *pipe)
-      -> std::shared_ptr<DrmAtomicStateManager>;
+      -> std::unique_ptr<DrmAtomicStateManager>;
 
-  ~DrmAtomicStateManager();
+  ~DrmAtomicStateManager() override;
 
-  bool ExecuteAtomicCommit(AtomicCommitArgs &args);
-  auto ActivateDisplayUsingDPMS() -> int;
+  // Collection of kms objects that were committed to the kernel. There must be
+  // a userspace handle to keep these from being removed/unregistered until the
+  // commit that used them is no longer being presented.
+  struct KmsObjects {
+    /* We have to hold a reference to framebuffer while displaying it ,
+     * otherwise picture will blink */
+    std::vector<std::shared_ptr<IDrmFbIdHandle>> framebuffers;
+    std::vector<DrmModeUserPropertyBlobUnique> blobs;
+  };
 
-  void CleanFailedCommit();
+  // State of the driver after a commit.
+  struct KmsState {
+    /* Required to cleanup unused planes */
 
-  void StopThread() {
-    {
-      const std::lock_guard lock(mutex_);
-      exit_thread_ = true;
-    }
-    cv_.notify_all();
+    std::vector<std::shared_ptr<BindingOwner<DrmPlane>>> used_planes;
+
+    /* To avoid setting the inactive state twice, which will fail the commit */
+    bool crtc_active_state{};
+  };
+
+  // State for a pending atomic request. Includes the pending kms objects and
+  // resulting state of the driver. Since the AtomicRequest might include
+  // properties that reference memory addresses, this struct must not be moved
+  // or copied.
+  class DrmAtomicRequest : public AtomicRequest {
+   public:
+    DrmAtomicRequest() = default;
+    ~DrmAtomicRequest() override = default;
+
+    DrmModeAtomicReqUnique property_set;
+
+    // Properties in the property set may reference the memory addresses of
+    // these struct members.
+    int wb_fence_address = -1;
+    int out_fence_address = -1;
+
+    KmsObjects used_kms_objects;
+    KmsState new_frame_state;
+
+    // Make this struct non-copyable and non-movable to avoid dangling
+    // references to struct member addresses.
+    DrmAtomicRequest(const DrmAtomicRequest &) = delete;
+    DrmAtomicRequest &operator=(const DrmAtomicRequest &) = delete;
+    DrmAtomicRequest(DrmAtomicRequest &&) = delete;
+    DrmAtomicRequest &operator=(DrmAtomicRequest &&) = delete;
+  };
+
+  std::unique_ptr<AtomicRequest> GetAtomicModeReqForArgs(
+      AtomicCommitArgs &args) override;
+  AtomicCommitResult FinishPendingRequest(
+      const AtomicCommitArgs &args, std::unique_ptr<AtomicRequest> request);
+  bool IsActive() const override;
+  void WaitLastFrame() override;
+
+  auto GetDevice() const {
+    return pipe_->device;
   }
 
  private:
+  void StopThread();
+
   void ThreadFn();
 
   DrmAtomicStateManager() = default;
-  bool CommitFrame(AtomicCommitArgs &args);
 
   // Only accessed from main thread.
   DrmDisplayPipeline *pipe_{};
@@ -118,22 +121,29 @@ class DrmAtomicStateManager {
   KmsState committed_frame_state_;
   DstRectInfo whole_display_rect_{};
 
-  void WaitLastFrame();
-  bool SetWriteBackFenceIfNeeded(drmModeAtomicReq *pset,
-                                 AtomicCommitArgs &args);
-  bool SetOutputFence(drmModeAtomicReq *pset, AtomicCommitArgs &args);
-  bool SetActiveIfNeeded(drmModeAtomicReq *pset, AtomicCommitArgs &args);
-  bool SetDisplayModeIfNeeded(drmModeAtomicReq *pset, AtomicCommitArgs &args);
-  bool SetCtmIfNeeded(drmModeAtomicReq *pset, AtomicCommitArgs &args);
-  bool SetColorSpaceIfNeeded(drmModeAtomicReq *pset, AtomicCommitArgs &args);
-  bool SetContentTypeIfNeeded(drmModeAtomicReq *pset, AtomicCommitArgs &args);
-  bool SetHdrMetadataIfNeeded(drmModeAtomicReq *pset, AtomicCommitArgs &args);
-  bool SetMinBpcIfNeeded(drmModeAtomicReq *pset, AtomicCommitArgs &args);
-  bool SetCompositionIfNeeded(drmModeAtomicReq *pset, AtomicCommitArgs &args);
+  bool SetWriteBackFenceIfNeeded(const AtomicCommitArgs &args,
+                                 DrmAtomicRequest &request);
+  bool SetOutputFence(DrmAtomicRequest &request);
+  bool SetActiveIfNeeded(const AtomicCommitArgs &args,
+                         DrmAtomicRequest &request);
+  bool SetLinkStatusIfNeeded(DrmAtomicRequest &request);
+  bool SetDisplayModeIfNeeded(const AtomicCommitArgs &args,
+                              DrmAtomicRequest &request);
+  bool SetCtmIfNeeded(const AtomicCommitArgs &args, DrmAtomicRequest &request);
+  bool SetColorSpaceIfNeeded(const AtomicCommitArgs &args,
+                             DrmAtomicRequest &request);
+  bool SetContentTypeIfNeeded(const AtomicCommitArgs &args,
+                              DrmAtomicRequest &request);
+  bool SetContentProtectionIfNeeded(const AtomicCommitArgs &args,
+                                    DrmAtomicRequest &request);
+  bool SetHdrMetadataIfNeeded(const AtomicCommitArgs &args,
+                              DrmAtomicRequest &request);
+  bool SetMinBpcIfNeeded(const AtomicCommitArgs &args,
+                         DrmAtomicRequest &request);
+  bool SetCompositionIfNeeded(const AtomicCommitArgs &args,
+                              DrmAtomicRequest &request);
 
-  DrmModeAtomicReqUnique GetAtomicModeReqForArgs(AtomicCommitArgs &args);
-  static void CheckDoubleSettingState(AtomicCommitArgs &args,
-                                      bool crtc_is_active);
+  void CheckDoubleSettingState(AtomicCommitArgs &args) const;
 
   std::thread thread_;
   std::condition_variable cv_;
@@ -149,6 +159,12 @@ class DrmAtomicStateManager {
   SharedFd last_present_fence_ GUARDED_BY(mutex_);
   int frames_staged_ GUARDED_BY(mutex_){};
   int frames_tracked_ GUARDED_BY(mutex_){};
+
+  // Cached gamut mappings
+  CscCache color_transform_map_;
+  // Cached 1D LUTs
+  Lut1DCache degamma_lut_1d_map_;
+  Lut1DCache gamma_lut_1d_map_;
 };
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

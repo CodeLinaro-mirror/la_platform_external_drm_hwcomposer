@@ -19,7 +19,7 @@
 #include <optional>
 #include <string>
 
-namespace android {
+namespace android::drm_hwcomposer {
 
 enum class CtmHandling {
   kDrmOrGpu,    /* Handled by DRM is possible, otherwise by GPU */
@@ -33,10 +33,17 @@ class Properties {
   static auto UseOverlayPlanes() -> bool;
   static auto ScaleWithGpu() -> bool;
   static auto EnableVirtualDisplay() -> bool;
+  static auto EnableExternalDisplays() -> bool;
   static auto GetCtmHandling() -> CtmHandling;
   static auto GetBackendOverride() -> std::string;
   static auto GetDevicePath() -> std::string;
-  static auto GetEnableXeWorkaround() -> bool;
+  static auto UseColorPipeline() -> bool;
+  static auto DropDrmMasterAfterInit() -> bool;
+  static auto ForcedHolePunchingEnabled() -> bool;
+  static auto ForceDisableMrr() -> bool;
+  static auto MinRefreshRate() -> std::optional<int>;
+  static auto ForceColorMode() -> int;
+  static auto PersistentHdrEnabled() -> bool;
 };
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

@@ -10,28 +10,43 @@ project(
 inc_include = [include_directories('.')]
 
 src_common = files(
-    'compositor/DrmKmsPlan.cpp',
-    'compositor/FlatteningController.cpp',
     'backend/BackendManager.cpp',
-    'backend/Backend.cpp',
-    'backend/BackendClient.cpp',
+    'backend/ClientBackend.cpp',
+    'backend/GenericBackend.cpp',
+    'compositor/CompositionPlanner.cpp',
+    'compositor/FlatteningController.cpp',
+    'compositor/FlatteningEventAtomReporter.cpp',
+    'compositor/FrameTimeHistory.cpp',
+    'compositor/GenericCompositionPlanner.cpp',
+    'compositor/GenericLayerMapperCompositionPlanner.cpp',
+    'compositor/HdcpController.cpp',
+    'compositor/LayerToPlaneJoiningPlan.cpp',
+    'compositor/mapper/CursorLayerMapper.cpp',
+    'compositor/mapper/ForceClientCompositionLayerMapper.cpp',
+    'compositor/mapper/LayerCachingMapper.cpp',
+    'compositor/mapper/LeftoverLayerMapper.cpp',
+    'compositor/mapper/MapperUtils.cpp',
+    'compositor/mapper/UnderlayMapper.cpp',
     'hwc/HwcDisplayConfigs.cpp',
     'hwc/HwcDisplay.cpp',
     'hwc/HwcLayer.cpp',
-    'stats/CompositionStats.cpp',
+    'stats/Stats.cpp',
     'stats/CompositionStatsAtomReporter.cpp',
-    'stats/CompositionStatsPoller.cpp',
+    'stats/CountActiveDisplaysReporter.cpp',
+    'stats/StatsPoller.cpp',
+    'stats/DisplayConfigurationResultReporter.cpp',
+    'stats/DisplayHotplugConnectModeDetectedAtomReporter.cpp',
+    'stats/DisplayRefreshRatesChangedAtomReporter.cpp',
+    'utils/BacklightController.cpp',
+    'utils/ColorUtil.cpp',
     'utils/fd.cpp',
     'utils/LibdisplayEdidWrapper.cpp',
+    'utils/SysfsBacklightController.cpp',
     'utils/properties.cpp',
 )
 
-srcs_hwc2_device = [
-    'hwc2_device/hwc2_device.cpp',
-    'hwc2_device/DrmHwcTwo.cpp',
-]
-
 deps = [
+    dependency('base'),
     dependency('cutils'),
     dependency('drm'),
     dependency('hardware'),
@@ -45,8 +60,12 @@ deps = [
     dependency('android.hardware.graphics.composer@2.2-resources'),
 ]
 
+android_sdk_version = get_option('android_sdk_version')
+message('ANDROID_SDK_VERSION = ' + android_sdk_version)
+
 common_cpp_flags = [
     '-DUSE_IMAPPER4_METADATA_API',
+    '-D__ANDROID_API__=' + android_sdk_version,
 ]
 
 dep_libdisplay_info = dependency('display_info', required : false)
@@ -62,6 +81,7 @@ hwc2_cpp_flags = [
 
 subdir('drm')
 subdir('bufferinfo')
+subdir('hwc')
 
 drmhwc_common = static_library(
     'drm_hwcomposer_common',
@@ -71,5 +91,4 @@ drmhwc_common = static_library(
     dependencies : deps,
 )
 
-subdir('hwc2_device')
 subdir('hwc3')

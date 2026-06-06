@@ -14,21 +14,27 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
-
 #include "BufferInfoLibdrm.h"
 
+#include <cutils/native_handle.h>
+#include <drm/drm_fourcc.h>
 #include <gralloc_handle.h>
 #include <hardware/gralloc.h>
-#include <xf86drm.h>
-#include <xf86drmMode.h>
+#include <system/graphics-base-v1.0.h>
+#include <system/graphics.h>
 
+#include <cerrno>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <mutex>
+#include <optional>
 
+#include "bufferinfo/BufferInfo.h"
+#include "bufferinfo/BufferInfoGetter.h"
 #include "utils/log.h"
-#include "utils/properties.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
 LEGACY_BUFFER_INFO_GETTER(BufferInfoLibdrm);
 
@@ -227,4 +233,4 @@ int BufferInfoLibdrm::ValidateGralloc() {
   return 0;
 }
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

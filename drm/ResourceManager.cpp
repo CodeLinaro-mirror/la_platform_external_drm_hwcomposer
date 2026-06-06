@@ -14,41 +14,53 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
-
 #include "ResourceManager.h"
 
 #include <android-base/strings.h>
+#include <linux/time.h>
 #include <sys/stat.h>
 
+#include <cstdint>
 #include <ctime>
+#include <memory>
+#include <mutex>
+#include <set>
 #include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
 
+#include "backend/BackendManager.h"
 #include "bufferinfo/BufferInfoGetter.h"
-#include "drm/DrmAtomicStateManager.h"
+#include "drm/DrmConnector.h"
 #include "drm/DrmDevice.h"
 #include "drm/DrmDisplayPipeline.h"
-#include "drm/DrmPlane.h"
+#include "drm/UEventListener.h"
 #include "utils/log.h"
 #include "utils/properties.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
 ResourceManager::ResourceManager(
     PipelineToFrontendBindingInterface *p2f_bind_interface)
     : frontend_interface_(p2f_bind_interface) {
-  uevent_listener_ = UEventListener::CreateInstance();
 }
 
-ResourceManager::~ResourceManager() {
-  uevent_listener_->StopThread();
-}
+ResourceManager::~ResourceManager() = default;
 
 void ResourceManager::Init() {
   if (initialized_) {
     ALOGE("Already initialized");
     return;
   }
+
+  // Ensure that Backends have been initialized before the BackendManager is
+  // used.
+  BackendManager::GetInstance().InitializeBackends();
+
+  color_pipeline_enabled_ = Properties::UseColorPipeline();
+  force_color_mode_ = Properties::ForceColorMode();
+  persistent_hdr_enabled_ = Properties::PersistentHdrEnabled();
 
   // Could be a valid path or it can have at the end of it the wildcard %
   // which means that it will try open all devices until an error is met.
@@ -83,18 +95,27 @@ void ResourceManager::Init() {
   displays_.insert(display_names.begin(), display_names.end());
 
   scale_with_gpu_ = Properties::ScaleWithGpu();
-
   ctm_handling_ = Properties::GetCtmHandling();
 
   if (BufferInfoGetter::GetInstance() == nullptr) {
-    ALOGE("Failed to initialize BufferInfoGetter");
-    return;
+    auto buffer_info_getter = BackendManager::GetInstance()
+                                  .CreateBufferInfoGetter();
+    if (!buffer_info_getter) {
+      ALOGE("Failed to create BufferInfoGetter");
+      return;
+    }
+    BufferInfoGetter::Init(std::move(buffer_info_getter));
   }
 
-  uevent_listener_->RegisterHotplugHandler([this] {
+  for (auto &drm : drms_) {
+    drm->ResetConnectorsAndCrtcs();
+  }
+
+  uevent_listener_ = UEventListener::CreateInstance([this] {
     const std::unique_lock lock(GetMainLock());
     for (auto &drm : drms_) {
-      drm->RefreshConnectors();
+      auto stale_connectors = drm->RefreshConnectors();
+      DetachStalePipelines(stale_connectors);
     }
     UpdateFrontendDisplays();
   });
@@ -110,7 +131,7 @@ void ResourceManager::DeInit() {
     return;
   }
 
-  uevent_listener_->RegisterHotplugHandler({});
+  uevent_listener_.reset();
 
   DetachAllFrontendDisplays();
   drms_.clear();
@@ -124,6 +145,7 @@ const std::set<std::string>& ResourceManager::GetInternalDisplayNames() {
 
 auto ResourceManager::GetTimeMonotonicNs() -> int64_t {
   struct timespec ts {};
+  // NOLINTNEXTLINE(misc-include-cleaner)
   clock_gettime(CLOCK_MONOTONIC, &ts);
   constexpr int64_t kNsInSec = 1000000000LL;
   return (int64_t(ts.tv_sec) * kNsInSec) + int64_t(ts.tv_nsec);
@@ -143,8 +165,11 @@ void ResourceManager::UpdateFrontendDisplays() {
 
       if (connected) {
         std::shared_ptr<DrmDisplayPipeline>
-            pipeline = DrmDisplayPipeline::CreatePipeline(*conn);
-
+            pipeline = BackendManager::GetInstance().CreatePipelineForConnector(
+                *conn);
+        ALOGE_IF(pipeline == nullptr,
+                 "Failed to create pipeline for connector %s",
+                 conn->GetName().c_str());
         if (pipeline) {
           frontend_interface_->BindDisplay(pipeline);
           attached_pipelines_[conn] = std::move(pipeline);
@@ -156,11 +181,33 @@ void ResourceManager::UpdateFrontendDisplays() {
       }
     }
     if (connected) {
-      if (!conn->IsLinkStatusGood())
+      if (!conn->IsLinkStatusGood()) {
+        conn->SetLinkRecoveryRequired(true);
         frontend_interface_->NotifyDisplayLinkStatus(attached_pipelines_[conn]);
+      }
+
+      // If content protection is not enabled anymore, inform frontend so it
+      // can terminate HDCP handling for this display.
+      if (conn->UpdateContentProtection() &&
+          !conn->IsContentProtectionEnabled()) {
+        frontend_interface_->NotifyHdcpTermination(attached_pipelines_[conn]);
+      }
     }
   }
   frontend_interface_->FinalizeDisplayBinding();
+}
+
+void ResourceManager::DetachStalePipelines(
+    const std::vector<std::unique_ptr<DrmConnector>> &stale_connectors) {
+  for (const auto &conn : stale_connectors) {
+    auto it = attached_pipelines_.find(conn.get());
+    if (it != attached_pipelines_.end()) {
+      ALOGI("Detaching pipeline for stale connector %s (id=%d)",
+            conn->GetName().c_str(), conn->GetId());
+      frontend_interface_->UnbindDisplay(it->second);
+      attached_pipelines_.erase(it);
+    }
+  }
 }
 
 void ResourceManager::DetachAllFrontendDisplays() {
@@ -222,4 +269,4 @@ auto ResourceManager::GetWritebackConnectorsCount() -> uint32_t {
   return count;
 }
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

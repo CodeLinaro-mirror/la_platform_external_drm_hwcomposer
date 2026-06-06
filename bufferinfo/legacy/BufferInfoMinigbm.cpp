@@ -14,18 +14,20 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
-
 #include "BufferInfoMinigbm.h"
 
-#include <xf86drm.h>
-#include <xf86drmMode.h>
+#include <cutils/native_handle.h>
 
 #include <cerrno>
+#include <cstdint>
 #include <cstring>
+#include <optional>
 
+#include "bufferinfo/BufferInfo.h"
+#include "bufferinfo/BufferInfoGetter.h"
 #include "utils/log.h"
-namespace android {
+
+namespace android::drm_hwcomposer {
 
 LEGACY_BUFFER_INFO_GETTER(BufferInfoMinigbm);
 
@@ -122,4 +124,4 @@ int BufferInfoMinigbm::ValidateGralloc() {
   return 0;
 }
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

@@ -14,15 +14,19 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
-
 #include "HwcDisplayConfigs.h"
 
+#include <drm/drm_mode.h>
+#include <xf86drmMode.h>
+
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 
-#include "compositor/DisplayInfo.h"
 #include "drm/DrmConnector.h"
+#include "drm/DrmMode.h"
+#include "utils/log.h"
+#include "utils/properties.h"
 
 constexpr uint32_t kHeadlessModeDisplayWidthMm = 163;
 constexpr uint32_t kHeadlessModeDisplayHeightMm = 122;
@@ -34,7 +38,7 @@ constexpr uint32_t kBackPorch = 10;
 constexpr uint32_t kFrontPorch = 10;
 constexpr uint32_t kHzInKHz = 1000;
 
-namespace android {
+namespace android::drm_hwcomposer {
 
 void HwcDisplayConfigs::GenFakeMode(uint16_t width, uint16_t height) {
   hwc_configs.clear();
@@ -105,37 +109,92 @@ bool HwcDisplayConfigs::Init(DrmConnector &connector) {
   mm_width = connector.GetMmWidth();
   mm_height = connector.GetMmHeight();
 
-  ConfigId first_config_id = next_config_id;
+  // Order determines preferred output type
+  // TODO(498675364): Disable HDR output types until internal panel brightness
+  // adjustment is supported
+  bool enable_hdr = Properties::UseColorPipeline() &&
+                    (connector.IsExternal() ||
+                     Properties::PersistentHdrEnabled());
+  const std::vector<OutputType>
+      hwc_supported_output_types = enable_hdr
+                                       ? std::vector<
+                                             OutputType>{OutputType::kSystem,
+                                                         OutputType::kSdr}
+                                       : std::vector<OutputType>{
+                                             OutputType::kSdr};
+
   uint32_t next_group_id = 1;
-  for (const auto &mode : connector.GetModes()) {
-    bool disabled = false;
-    if ((mode.GetRawMode().flags & DRM_MODE_FLAG_3D_MASK) != 0) {
-      ALOGI("Disabling display mode %s (Modes with 3D flag aren't supported)",
-            mode.GetName().c_str());
-      disabled = true;
-    }
+  for (const auto &output_type : hwc_supported_output_types) {
+    for (const auto &mode : connector.GetModes()) {
+      bool disabled = false;
+      if ((mode.GetRawMode().flags & DRM_MODE_FLAG_3D_MASK) != 0) {
+        ALOGI("Disabling display mode %s (Modes with 3D flag aren't supported)",
+              mode.GetName().c_str());
+        disabled = true;
+      }
 
-    const ConfigId new_config_id = next_config_id++;
-    const uint32_t new_group_id = next_group_id++;
-    hwc_configs[new_config_id] = {
-        .id = new_config_id,
-        .group_id = new_group_id,
-        .mode = mode,
-        .disabled = disabled,
-        .output_type = OutputType::kSystem,
-    };
+      const ConfigId new_config_id = next_config_id++;
+      const uint32_t new_group_id = next_group_id++;
+      hwc_configs[new_config_id] = {
+          .id = new_config_id,
+          .group_id = new_group_id,
+          .mode = mode,
+          .disabled = disabled,
+          .output_type = output_type,
+      };
 
-    if ((mode.GetRawMode().type & DRM_MODE_TYPE_PREFERRED) != 0 &&
-        preferred_config_id == 0) {
-      preferred_config_id = new_config_id;
+      if ((mode.GetRawMode().type & DRM_MODE_TYPE_PREFERRED) != 0 &&
+          preferred_config_id == 0) {
+        preferred_config_id = new_config_id;
+      }
     }
   }
 
-  /* We must have preferred mode. Set first mode as preferred
-   * in case KMS haven't reported anything. */
-  if (preferred_config_id == 0 && !hwc_configs.empty()) {
-    preferred_config_id = first_config_id;
+  // If the minimum refresh rate is specified, prune all refresh rates that do
+  // not meet/exceed the minimum (+/- 1Hz per tradition).
+  auto min_refresh = Properties::MinRefreshRate();
+  if (connector.IsInternal() && min_refresh) {
+    for (auto &[id, config] : hwc_configs) {
+      if (config.mode.GetVRefresh() > (*min_refresh - 1)) {
+        continue;
+      }
+
+      ALOGI("Disabling display mode %s (Refresh not above min)",
+            config.mode.GetName().c_str());
+      config.disabled = true;
+      if (id == preferred_config_id) {
+        preferred_config_id = 0;
+      }
+    }
   }
+
+  // We must have a preferred mode. Set first valid mode as preferred
+  // in case KMS haven't reported anything or the preferred mode was pruned.
+  if (preferred_config_id == 0) {
+    for (const auto &[id, config] : hwc_configs) {
+      if (!config.disabled) {
+        preferred_config_id = id;
+        ALOGI("Setting new preferred display mode %s",
+              config.mode.GetName().c_str());
+        break;
+      }
+    }
+  }
+
+  // If MRR is disabled, we disable all but the preferred mode
+  // to avoid SF choosing a mode we're not happy with.
+  if (connector.IsInternal() && Properties::ForceDisableMrr()) {
+    for (auto &[id, config] : hwc_configs) {
+      if (id != preferred_config_id) {
+        ALOGI("Disabling display mode %s (MRR disabled)",
+              config.mode.GetName().c_str());
+        config.disabled = true;
+      }
+    }
+  }
+
+  ALOGE_IF(preferred_config_id == 0,
+           "FATAL: Display has no valid configurations! Screen will be blank");
 
   return true;
 }
@@ -177,4 +236,4 @@ bool HwcDisplayConfigs::SanitizeGroups() {
   return true;
 }
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

@@ -16,19 +16,34 @@
 
 #pragma once
 
+#include <asm-generic/int-ll64.h>
+#include <drm/drm_mode.h>
 #include <xf86drmMode.h>
 
 #include <cstdint>
+#include <map>
+#include <memory>
+#include <utility>
 #include <vector>
 
-#include "DrmCrtc.h"
-#include "DrmProperty.h"
 #include "compositor/LayerData.h"
+#include "drm/DrmColorOp.h"
+#include "drm/DrmCrtc.h"
+#include "drm/DrmDisplayPipeline.h"
+#include "drm/DrmProperty.h"
+#include "drm/DrmUnique.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
+class DrmCrtc;
 class DrmDevice;
+
+struct DstRectInfo;
 struct LayerData;
+
+enum class BufferBlendMode;
+enum class BufferColorEncoding;
+enum class BufferSampleRange;
 
 // NOLINTNEXTLINE(readability-identifier-naming)
 struct drm_plane_size_hint_local {
@@ -36,16 +51,26 @@ struct drm_plane_size_hint_local {
   __u16 height;
 };
 
+struct DrmColorPipeline {
+  std::vector<std::unique_ptr<DrmColorOp>> color_ops{};
+  uint64_t gamma_lut_size{};
+  uint64_t degamma_lut_size{};
+};
+
 class DrmPlane : public PipelineBindable<DrmPlane> {
+  friend class FakeDrmPlane;
+
  public:
   DrmPlane(const DrmPlane &) = delete;
   DrmPlane &operator=(const DrmPlane &) = delete;
 
+  virtual ~DrmPlane() = default;
+
   static auto CreateInstance(DrmDevice &dev, uint32_t plane_id)
       -> std::unique_ptr<DrmPlane>;
 
-  bool IsCrtcSupported(const DrmCrtc &crtc) const;
-  bool IsValidForLayer(LayerData *layer);
+  virtual bool IsCrtcSupported(const DrmCrtc &crtc) const;
+  virtual bool IsValidForLayer(const LayerData *layer);
 
   auto GetType() const {
     return type_;
@@ -57,6 +82,10 @@ class DrmPlane : public PipelineBindable<DrmPlane> {
   auto AtomicSetState(drmModeAtomicReq &pset, LayerData &layer, uint32_t zpos,
                       uint32_t crtc_id, DstRectInfo &whole_display_rect,
                       DrmModeUserPropertyBlobUnique &damage_out) const -> int;
+  auto AtomicSetColorPipeline(
+      drmModeAtomicReq &pset, DrmModeUserPropertyBlobUnique &ctm_blob,
+      DrmModeUserPropertyBlobUnique &degamma_lut_blob,
+      DrmModeUserPropertyBlobUnique &gamma_lut_blob) const -> int;
   auto AtomicDisablePlane(drmModeAtomicReq &pset) -> int;
   auto &GetZPosProperty() const {
     return zpos_property_;
@@ -64,6 +93,16 @@ class DrmPlane : public PipelineBindable<DrmPlane> {
 
   auto GetId() const {
     return plane_->plane_id;
+  }
+
+  auto HasColorPipeline() const -> bool {
+    return !color_pipeline_.color_ops.empty();
+  }
+  auto GetDegamma1DLutSize() const {
+    return color_pipeline_.degamma_lut_size;
+  }
+  auto GetGamma1DLutSize() const {
+    return color_pipeline_.gamma_lut_size;
   }
 
  private:
@@ -101,11 +140,17 @@ class DrmPlane : public PipelineBindable<DrmPlane> {
   DrmProperty color_range_property_;
   DrmProperty size_hints_property_;
   DrmProperty fb_damage_clips_property_;
+  DrmProperty color_pipeline_property_;
 
   std::map<BufferBlendMode, uint64_t> blending_enum_map_;
-  std::map<BufferColorSpace, uint64_t> color_encoding_enum_map_;
+  std::map<BufferColorEncoding, uint64_t> color_encoding_enum_map_;
   std::map<BufferSampleRange, uint64_t> color_range_enum_map_;
+  std::map<uint64_t, ColorOpType> color_op_type_enum_map_;
+
+  DrmColorPipeline color_pipeline_;
+
   uint64_t transform_enum_mask_ = DRM_MODE_ROTATE_0;
   std::vector<drm_plane_size_hint_local> size_hints_;
 };
-}  // namespace android
+
+}  // namespace android::drm_hwcomposer

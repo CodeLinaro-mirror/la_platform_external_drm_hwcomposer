@@ -14,44 +14,48 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
-
 #include "HwcLayer.h"
 
-#include "HwcDisplay.h"
-#include "bufferinfo/BufferInfoGetter.h"
+#include <cstdint>
+
+#include "bufferinfo/BufferInfo.h"
+#include "compositor/DisplayInfo.h"
+#include "compositor/ICompositorDisplay.h"
+#include "compositor/LayerData.h"
+#include "drm/DrmDevice.h"
 #include "utils/log.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
+
+HwcLayer::HwcLayer(ICompositorDisplay* parent_display)
+    : parent_(parent_display) {
+}
 
 void HwcLayer::SetLayerProperties(const LayerProperties& layer_properties) {
-  if (layer_properties.slot_buffer) {
-    auto slot_id = layer_properties.slot_buffer->slot_id;
-    if (!layer_properties.slot_buffer->bi) {
-      slots_.erase(slot_id);
-    } else {
-      slots_[slot_id] = {
-          .bi = layer_properties.slot_buffer->bi.value(),
-          .fb = {},
-      };
-      bool success = ImportFb(slots_[slot_id]);
-      ALOGE_IF(!success,
-               "Unable to create framebuffer object for layer %p slot %d", this,
-               slot_id);
+  if (layer_properties.buffer) {
+    if (layer_data_.fb != layer_properties.buffer->fb) {
+      layer_data_.frame_time_history.AddFrameTime();
     }
-  }
-  if (layer_properties.active_slot) {
-    active_slot_id_ = layer_properties.active_slot->slot_id;
-    layer_data_.acquire_fence = layer_properties.active_slot->fence;
+
+    has_buffer_set_ = true;
+    layer_data_.bi = layer_properties.buffer->bi;
+    layer_data_.fb = layer_properties.buffer->fb;
+    layer_data_.acquire_fence = layer_properties.buffer->fence;
   }
   if (layer_properties.blend_mode) {
     blend_mode_ = layer_properties.blend_mode.value();
   }
-  if (layer_properties.color_space) {
-    color_space_ = layer_properties.color_space.value();
+  if (layer_properties.colorspace) {
+    colorspace_ = layer_properties.colorspace.value();
+  }
+  if (layer_properties.color_encoding) {
+    color_encoding_ = layer_properties.color_encoding.value();
   }
   if (layer_properties.sample_range) {
     sample_range_ = layer_properties.sample_range.value();
+  }
+  if (layer_properties.transfer_func) {
+    transfer_func_ = layer_properties.transfer_func.value();
   }
   if (layer_properties.composition_type) {
     sf_type_ = layer_properties.composition_type.value();
@@ -74,62 +78,61 @@ void HwcLayer::SetLayerProperties(const LayerProperties& layer_properties) {
   if (layer_properties.damage) {
     layer_data_.pi.damage = layer_properties.damage.value();
   }
-}
-
-bool HwcLayer::ImportFb(BufferSlot& slot) const {
-  if (parent_->IsInHeadlessMode()) {
-    return true;
+  if (layer_properties.brightness) {
+    brightness_ = layer_properties.brightness;
   }
 
-  if (slot.fb == nullptr) {
-    auto& fb_importer = parent_->GetPipe().device->GetDrmFbImporter();
-    slot.fb = fb_importer.GetOrCreateFbId(&slot.bi);
+  if (has_buffer_set_) {
+    PopulateLayerData();
   }
-  return slot.fb != nullptr;
 }
 
 void HwcLayer::PopulateLayerData() {
-  if (!active_slot_id_.has_value()) {
-    ALOGE("Internal error: populate layer data called without active slot");
+  if (!layer_data_.bi) {
+    ALOGE("Internal error: PopulateLayerData called without valid bi.");
     return;
   }
-
-  if (slots_.count(*active_slot_id_) == 0) {
-    ALOGE("Internal error: active cache slot is not populated.");
-    return;
-  }
-
-  layer_data_.bi = slots_[*active_slot_id_].bi;
-  layer_data_.fb = slots_[*active_slot_id_].fb;
 
   if (blend_mode_ != BufferBlendMode::kUndefined) {
     layer_data_.bi->blend_mode = blend_mode_;
   }
-  if (color_space_ != BufferColorSpace::kUndefined) {
-    layer_data_.bi->color_space = color_space_;
+  if (colorspace_ != Colorspace::kDefault) {
+    layer_data_.colorspace = colorspace_;
+  }
+  if (color_encoding_ != BufferColorEncoding::kUndefined) {
+    layer_data_.bi->color_encoding = color_encoding_;
   }
   if (sample_range_ != BufferSampleRange::kUndefined) {
     layer_data_.bi->sample_range = sample_range_;
   }
+  if (transfer_func_ != TransferFunction::kUnknown) {
+    layer_data_.transfer_func = transfer_func_;
+  }
+  if (brightness_ >= 0.F) {
+    layer_data_.brightness = brightness_;
+  }
 }
 
-void HwcLayer::ClearSlots() {
-  slots_.clear();
-  active_slot_id_.reset();
+void HwcLayer::InvalidateBuffer() {
+  has_buffer_set_ = false;
 }
 
 /* Check that the layer has an active slot set, and there is a valid
    * framebuffer in the active slot.
  */
 bool HwcLayer::IsLayerUsableAsDevice() const {
-  if (!active_slot_id_.has_value()) {
+  if (!has_buffer_set_) {
     return false;
   }
-  auto it = slots_.find(*active_slot_id_);
-  if (it == slots_.end()) {
-    return false;
-  }
-  return it->second.fb != nullptr;
+  return layer_data_.fb != nullptr;
 }
 
-}  // namespace android
+uint32_t HwcLayer::GetPixOps() const {
+  const auto& df = GetLayerData().pi.display_frame;
+  if (df.i_rect.has_value()) {
+    return df.i_rect->Width() * df.i_rect->Height();
+  }
+  return parent_->GetSize().first * parent_->GetSize().second;
+}
+
+}  // namespace android::drm_hwcomposer

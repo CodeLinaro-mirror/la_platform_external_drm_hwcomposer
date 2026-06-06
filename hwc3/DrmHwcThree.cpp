@@ -14,19 +14,27 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
-
 #include "DrmHwcThree.h"
 
-#include <cinttypes>
+#include <aidl/android/hardware/drm/HdcpLevel.h>
+#include <aidl/android/hardware/drm/HdcpLevels.h>
+#include <aidl/android/hardware/graphics/common/DisplayHotplugEvent.h>
+#include <aidl/android/hardware/graphics/composer3/IComposerCallback.h>
+#include <aidl/android/hardware/graphics/composer3/VsyncPeriodChangeTimeline.h>
 
-#include "Utils.h"
-#include "aidl/android/hardware/graphics/common/Dataspace.h"
-#include "aidl/android/hardware/graphics/common/DisplayHotplugEvent.h"
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <utility>
+
+#include "compositor/DisplayInfo.h"
+#include "drm/DrmHwc.h"
+#include "hwc/HwcDisplay.h"
 
 namespace aidl::android::hardware::graphics::composer3::impl {
 
-auto DrmHwcThree::GetHwc3Display(::android::HwcDisplay& display)
+auto DrmHwcThree::GetHwc3Display(::android::drm_hwcomposer::HwcDisplay& display)
     -> std::shared_ptr<Hwc3Display> {
   auto frontend_private_data = display.GetFrontendPrivateData();
   if (!frontend_private_data) {
@@ -47,7 +55,8 @@ void DrmHwcThree::Init(std::shared_ptr<IComposerCallback> callback) {
 }
 
 void DrmHwcThree::SendVsyncPeriodTimingChangedEventToClient(
-    ::android::DisplayHandle display_handle, int64_t timestamp) const {
+    ::android::drm_hwcomposer::DisplayHandle display_handle,
+    int64_t timestamp) const {
   VsyncPeriodChangeTimeline timeline;
   timeline.newVsyncAppliedTimeNanos = timestamp;
   timeline.refreshRequired = false;
@@ -59,7 +68,7 @@ void DrmHwcThree::SendVsyncPeriodTimingChangedEventToClient(
 }
 
 void DrmHwcThree::SendRefreshEventToClient(
-    ::android::DisplayHandle display_handle) {
+    ::android::drm_hwcomposer::DisplayHandle display_handle) {
   {
     const std::scoped_lock lock(must_validate_lock_);
     must_validate_.insert(display_handle);
@@ -68,14 +77,14 @@ void DrmHwcThree::SendRefreshEventToClient(
 }
 
 void DrmHwcThree::SendVsyncEventToClient(
-    ::android::DisplayHandle display_handle, int64_t timestamp,
+    ::android::drm_hwcomposer::DisplayHandle display_handle, int64_t timestamp,
     uint32_t vsync_period) const {
   composer_callback_->onVsync(static_cast<int64_t>(display_handle), timestamp,
                               static_cast<int32_t>(vsync_period));
 }
 
 void DrmHwcThree::SendHotplugEventToClient(
-    ::android::DisplayHandle display_handle,
+    ::android::drm_hwcomposer::DisplayHandle display_handle,
     DrmHwc::DisplayStatus display_status) {
   common::DisplayHotplugEvent event = common::DisplayHotplugEvent::DISCONNECTED;
   switch (display_status) {
@@ -96,14 +105,50 @@ void DrmHwcThree::SendHotplugEventToClient(
                                      event);
 }
 
+void DrmHwcThree::SendHdcpLevelsChangedEventToClient(
+    ::android::drm_hwcomposer::DisplayHandle display_handle,
+    std::optional<enum ::android::drm_hwcomposer::HdcpContentType>
+        current_hdcp_level) {
+  drm::HdcpLevels hdcplevel;
+  // Set the maxLevel as set in SurfaceFlinger for Highest HDCP level
+  hdcplevel.maxLevel = drm::HdcpLevel::HDCP_V2_3;
+
+  if (!current_hdcp_level.has_value()) {
+    hdcplevel.connectedLevel = drm::HdcpLevel::HDCP_NONE;
+    composer_callback_->onHdcpLevelsChanged(static_cast<int64_t>(
+                                                display_handle),
+                                            hdcplevel);
+    return;
+  }
+  switch (current_hdcp_level.value()) {
+    case ::android::drm_hwcomposer::HdcpContentType::kType0:
+      hdcplevel.connectedLevel = drm::HdcpLevel::HDCP_V1;
+      break;
+    case ::android::drm_hwcomposer::HdcpContentType::kType1:
+      hdcplevel.connectedLevel = drm::HdcpLevel::HDCP_V2_2;
+      break;
+  }
+  composer_callback_->onHdcpLevelsChanged(static_cast<int64_t>(display_handle),
+                                          hdcplevel);
+}
+
+void DrmHwcThree::NotifyHdcpErrorToClient(
+    ::android::drm_hwcomposer::DisplayHandle display_handle) {
+  constexpr drm::HdcpLevels kErrorHdcp = {
+      .connectedLevel = drm::HdcpLevel::HDCP_UNKNOWN,
+      .maxLevel = drm::HdcpLevel::HDCP_UNKNOWN};
+  composer_callback_->onHdcpLevelsChanged(static_cast<int64_t>(display_handle),
+                                          kErrorHdcp);
+}
+
 auto DrmHwcThree::GetMustValidateDisplay(
-    ::android::DisplayHandle display_handle) -> bool {
+    ::android::drm_hwcomposer::DisplayHandle display_handle) -> bool {
   std::scoped_lock lock(must_validate_lock_);
   return must_validate_.find(display_handle) != must_validate_.end();
 }
 
 void DrmHwcThree::ClearMustValidateDisplay(
-    ::android::DisplayHandle display_handle) {
+    ::android::drm_hwcomposer::DisplayHandle display_handle) {
   std::scoped_lock lock(must_validate_lock_);
   must_validate_.erase(display_handle);
 }

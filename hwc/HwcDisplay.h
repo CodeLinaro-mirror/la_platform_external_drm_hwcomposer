@@ -16,25 +16,57 @@
 
 #pragma once
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
 #include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
-#include <ui/GraphicTypes.h>
+#include <ui/ColorSpace.h>
 
-#include "HwcDisplayConfigs.h"
-#include "HwcLayer.h"
+#include "compositor/CompositionPlanner.h"
 #include "compositor/DisplayInfo.h"
-#include "compositor/FlatteningController.h"
+#include "compositor/ICompositorDisplay.h"
 #include "compositor/LayerData.h"
-#include "drm/DrmAtomicStateManager.h"
-#include "drm/VSyncWorker.h"
-#include "stats/CompositionStats.h"
+#include "drm/DrmDisplayPipeline.h"
+#include "drm/drm_mode.h"
+#include "hwc/HwcDisplayConfigs.h"
+#include "hwc/HwcLayer.h"
+#include "utils/BacklightController.h"
+#include "utils/EdidWrapper.h"
+#include "utils/fd.h"
 
-namespace android {
+namespace aidl::android::hardware::graphics::common {
+enum class Hdr;
+}  // namespace aidl::android::hardware::graphics::common
+
+namespace android::ui {
+using aidl::android::hardware::graphics::common::Hdr;
+}  // namespace android::ui
+
+namespace android::drm_hwcomposer {
+
+class ChangedLayer;
+class DisplayConfigurationResultReporter;
+class DisplayHotplugConnectModeDetectedAtomReporter;
+class DrmHwc;
+class FlatteningController;
+class HdcpController;
+class VSyncWorker;
+
+struct AtomicCommitArgs;
+struct AtomicCommitResult;
+struct CompositionAttributes;
+struct CompositionStats;
+struct DrmDisplayPipeline;
 
 using DisplayHandle = int64_t;
-
-class Backend;
-class DrmHwc;
+using EdidWrapperUnique = std::unique_ptr<EdidWrapper>;
+using ColorGamut = ::android::ColorSpace;
 
 class FrontendDisplayBase {
  public:
@@ -42,10 +74,17 @@ class FrontendDisplayBase {
 };
 
 inline constexpr uint32_t kPrimaryDisplay = 0;
+inline constexpr float kBrightnessUnset = -1;
 
 // NOLINTNEXTLINE
-class HwcDisplay {
+class HwcDisplay : public ICompositorDisplay {
  public:
+  enum class Error {
+    kNone,
+    kBadParameter,
+    kUnsupported,
+  };
+
   enum ConfigError {
     kNone,
     kBadConfig,
@@ -56,22 +95,35 @@ class HwcDisplay {
 
   enum DisplayType { kInternal, kExternal, kVirtual };
 
+  enum class PowerMode {
+    kOff,
+    kDoze,
+    kDozeSuspend,
+    kSuspend,
+    kOn,
+  };
+
   HwcDisplay(DisplayHandle handle, bool is_virtual, DrmHwc *hwc);
   HwcDisplay(const HwcDisplay &) = delete;
-  ~HwcDisplay();
+  ~HwcDisplay() override;
 
   void SetColorTransformMatrix(
       const std::array<float, 16> &color_transform_matrix);
 
+  bool CursorPlaneNeedsColorPipeline(
+      const HwcLayer &cursor_layer) const override;
+
   /* SetPipeline should be carefully used only by DrmHwcTwo hotplug handlers */
   void SetPipeline(std::shared_ptr<DrmDisplayPipeline> pipeline);
 
-  bool CreateComposition(AtomicCommitArgs &a_args);
-  std::vector<HwcLayer *> GetOrderLayersByZPos();
+  bool TestComposition(
+      CompositionPlanner::ValidatedComposition &composition) const override;
+
+  std::vector<const HwcLayer *> GetOrderLayersByZPos() const override;
 
   std::string Dump();
 
-  auto GetDisplayName() -> std::string;
+  auto GetDisplayName() const -> std::string;
 
   auto GetDisplayConfigs() const -> std::vector<HwcDisplayConfig>;
 
@@ -106,8 +158,16 @@ class HwcDisplay {
   // To be called after SetDisplayProperties. Returns an empty vector if the
   // requested layers have been validated, otherwise the vector describes
   // the requested composition type changes.
-  using ChangedLayer = std::pair<ILayerId, HwcLayer::CompositionType>;
-  auto ValidateStagedComposition() -> std::vector<ChangedLayer>;
+  using ChangedLayer = std::pair<ILayerId, CompositionType>;
+
+  struct ValidateResult {
+    // Layers whose composition type was changed my the HWC.
+    std::vector<ChangedLayer> changed_layers;
+    // Request the client to write transparent pixels where these layers would
+    // be.
+    std::vector<ILayerId> punch_out_layers;
+  };
+  auto ValidateStagedComposition() -> ValidateResult;
 
   // Mark previously validated properties as ready to present.
   auto AcceptValidatedComposition() -> void;
@@ -127,20 +187,25 @@ class HwcDisplay {
   auto GetRawEdid() -> std::vector<uint8_t>;
 
   // Get the port id that this display is plugged into.
-  auto GetPort() -> uint8_t;
+  auto GetPort() const -> uint8_t;
+
+  auto HasBacklight() -> bool {
+    return backlight_controller_ != nullptr;
+  }
+
+  auto SetBrightness(float brightness) -> bool;
 
   auto SetContentType(ContentType content_type) {
     content_type_ = content_type;
   }
 
   // Physical displays are either internal or external.
-  auto GetDisplayType() -> DisplayType;
+  auto GetDisplayType() const -> DisplayType;
 
   // Enable or disable vsync callbacks.
   void SetVsyncCallbacksEnabled(bool enabled);
 
-  // Enable or disable the display.
-  bool SetDisplayEnabled(bool enabled);
+  bool GetDisplayEnabled() const;
 
   auto GetFrontendPrivateData() -> std::shared_ptr<FrontendDisplayBase> {
     return frontend_private_data_;
@@ -159,6 +224,10 @@ class HwcDisplay {
   void GetHdrCapabilities(std::vector<ui::Hdr> *types, float *max_luminance,
                           float *max_average_luminance, float *min_luminance);
 
+  auto IsHdcpPropertyPresent() -> bool;
+  auto StartHdcp() -> bool;
+  auto StopHdcp() -> bool;
+
   bool IsWritebackSupported();
   bool SetWritebackEnabled(bool enabled);
   SharedFd GetWritebackBufferFence();
@@ -170,25 +239,31 @@ class HwcDisplay {
     return &it->second;
   }
 
-  const Backend *backend() const;
-  void set_backend(std::unique_ptr<Backend> backend);
-
-  auto GetHwc() {
-    return hwc_;
-  }
-
   auto layers() -> std::map<ILayerId, HwcLayer> & {
     return layers_;
+  }
+
+  auto layers() const -> const std::map<ILayerId, HwcLayer> & {
+    return layers_;
+  }
+
+  const auto &GetPipe() const {
+    return *pipeline_;
   }
 
   auto &GetPipe() {
     return *pipeline_;
   }
 
-  bool CtmByGpu();
+  size_t GetNumAvailablePlanes() const override;
+  std::shared_ptr<BindingOwner<DrmPlane>> GetCursorPlane() const override;
 
-  CompositionStats &total_stats() {
-    return total_stats_;
+  bool CtmByGpu() const override;
+
+  bool ForcedScalingWithGpu() const override;
+
+  const std::map<CompositionAttributes, CompositionStats> &comp_stats() const {
+    return comp_stats_;
   }
 
   /* Headless mode required to keep SurfaceFlinger alive when all display are
@@ -197,17 +272,25 @@ class HwcDisplay {
    * to prevent the crash. See:
    * https://source.android.com/devices/graphics/hotplug#handling-common-scenarios
    */
-  bool IsInHeadlessMode() {
+  bool IsInHeadlessMode() const {
     return !pipeline_;
   }
 
   void Deinit();
 
-  auto GetFlatCon() {
-    return flatcon_;
+  const FlatteningController *GetFlatCon() const override {
+    return flatcon_.get();
+  }
+
+  const HdcpController *GetHdcpController() const {
+    return hdcpcon_.get();
   }
 
   auto GetClientLayer() -> HwcLayer & {
+    return client_layer_;
+  }
+
+  const HwcLayer &GetClientLayer() const override {
     return client_layer_;
   }
 
@@ -220,14 +303,45 @@ class HwcDisplay {
     virtual_disp_height_ = height;
   }
 
-  auto getDisplayPhysicalOrientation() -> std::optional<PanelOrientation>;
+  auto getDisplayPhysicalOrientation() const -> std::optional<PanelOrientation>;
 
   bool NeedsClientLayerUpdate() const;
 
+  std::pair<uint32_t, uint32_t> GetSize() const override;
+
+  // Enable or disable the display.
+  HwcDisplay::Error SetPowerMode(PowerMode mode);
+
  private:
+  bool IsDozeSupported() const;
+  bool IsDozeSuspendSupported() const;
+  bool IsSuspendSupported() const;
+
+  // Create AtomicCommitArgs to commit at the next vsync. Returns nullopt if
+  // such AtomicCommitArgs cannot be created due to lack of drm resources or
+  // invalid HwcDisplay or HwcLayer state.
+  // The caller must do a test commit on the returned args to ensure that the
+  // hardware can perform the commit.
+  std::optional<AtomicCommitArgs> CreateFrameUpdateCommit(
+      const CompositionPlanner::ValidatedComposition &composition) const;
+
+  // Creates a LayerToPlaneJoiningPlan for the given composition type map.
+  std::unique_ptr<LayerToPlaneJoiningPlan> CreateLayerToPlaneJoiningPlan(
+      const CompositionPlanner::CompositionTypeMap &composition_types) const;
+
+  bool CommitStagedComposition(SharedFd &out_present_fence);
+
+  // Update HwcDisplay state tracking to reflect what was committed in |a_args|.
+  // This should be called after a successful commit.
+  void ApplyCommitChanges(const AtomicCommitArgs &a_args,
+                          const AtomicCommitResult &result);
+
   AtomicCommitArgs CreateModesetCommit(
       const HwcDisplayConfig *config,
       const std::optional<LayerData> &modeset_layer);
+
+  std::optional<AtomicCommitResult> ExecuteAtomicCommit(
+      AtomicCommitArgs &a_args) const;
 
   // Sleep the current thread until |present_time| is closest to the next
   // expected vsync time.
@@ -244,17 +358,35 @@ class HwcDisplay {
   // transitions and update the config groups.
   void SetConfigGroupsForActiveConfig();
 
+  void SetColorMatrixToIdentity();
+
+  bool Init();
+
+  void SetHdrHeadroom();
+  void SetHdrOutputMetadata(const ColorGamut &color_gamut,
+                            TransferFunction transfer_function);
+  void SetOutputType(OutputType hdr_output_type);
+
+  auto GetEdid() const -> const EdidWrapperUnique & {
+    return edid_wrapper_;
+  }
+
+  void LogModesOnHotplug();
+  void LogConfigResult(bool blocking, bool success) const;
+
   HwcDisplayConfigs configs_;
 
   DrmHwc *const hwc_;
+
+  EdidWrapperUnique edid_wrapper_ = std::make_unique<EdidWrapper>();
 
   int64_t staged_mode_change_time_{};
   std::optional<ConfigId> staged_mode_config_id_{};
 
   std::shared_ptr<DrmDisplayPipeline> pipeline_;
 
-  std::unique_ptr<Backend> backend_;
-  std::shared_ptr<FlatteningController> flatcon_;
+  std::unique_ptr<FlatteningController> flatcon_;
+  std::unique_ptr<HdcpController> hdcpcon_;
 
   std::unique_ptr<VSyncWorker> vsync_worker_;
   bool vsync_event_en_{};
@@ -267,37 +399,35 @@ class HwcDisplay {
   std::unique_ptr<HwcLayer> writeback_layer_;
   uint16_t virtual_disp_width_{};
   uint16_t virtual_disp_height_{};
-  std::shared_ptr<drm_color_ctm> color_matrix_;
-  std::shared_ptr<drm_color_ctm> identity_color_matrix_;
+  std::shared_ptr<HalColorTransforMatrix> color_matrix_;
+  std::shared_ptr<HalColorTransforMatrix> identity_color_matrix_;
   bool color_transform_is_identity_{};
   bool ctm_has_offset_ = false;
   ContentType content_type_ = ContentType::kNoData;
   Colorspace colorspace_{};
+  TransferFunction transfer_func_{};
   int32_t min_bpc_{};
   std::shared_ptr<hdr_output_metadata> hdr_metadata_;
+  float brightness_ = kBrightnessUnset;
+  float hdr_headroom_{};
 
-  std::shared_ptr<DrmKmsPlan> current_plan_;
+  // Most recent result of ValidateStagedComposition. Must be kept alive until
+  // the composition is committed.
+  std::optional<CompositionPlanner::ValidatedComposition>
+      validated_composition_ = std::nullopt;
 
   SharedFd writeback_complete_fence_;
 
   uint32_t frame_no_ = 0;
-  CompositionStats total_stats_;
-
-  void SetColorMatrixToIdentity();
-
-  bool Init();
-
-  void SetHdrOutputMetadata(ui::Hdr hdrType);
-  void SetOutputType(OutputType hdr_output_type);
-
-  auto GetEdid() -> EdidWrapperUnique & {
-    return GetPipe().connector->Get()->GetParsedEdid();
-  }
+  std::map<CompositionAttributes, CompositionStats> comp_stats_{};
 
   std::shared_ptr<FrontendDisplayBase> frontend_private_data_;
 
-  // Workaround for b:398935643
-  bool wa_sync_fence_before_commit_ = false;
+  std::unique_ptr<DisplayHotplugConnectModeDetectedAtomReporter>
+      display_mode_reporter_;
+  std::unique_ptr<DisplayConfigurationResultReporter> config_result_reporter_;
+
+  std::unique_ptr<BacklightController> backlight_controller_;
 };
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

@@ -19,13 +19,17 @@
 #include <array>
 #include <cstdint>
 
+namespace android::drm_hwcomposer {
+
+constexpr int kColorMatrixSize = 16;
+using HalColorTransforMatrix = std::array<float, kColorMatrixSize>;
+
 /*
  * 4x4 Identity matrix used for color transformations.
  */
-constexpr int kColorMatrixSize = 16;
 // clang-format off
 // NOLINTNEXTLINE(clang-diagnostic-unused-const-variable)
-constexpr std::array<float, kColorMatrixSize> kIdentityMatrix = {
+constexpr HalColorTransforMatrix kIdentityMatrix = {
     1.0F, 0.0F, 0.0F, 0.0F,
     0.0F, 1.0F, 0.0F, 0.0F,
     0.0F, 0.0F, 1.0F, 0.0F,
@@ -80,7 +84,7 @@ enum class Colorspace : int32_t {
 /**
  * Display panel orientation property values.
  */
-enum PanelOrientation {
+enum class PanelOrientation {
   kModePanelOrientationNormal = 0,
   kModePanelOrientationBottomUp,
   kModePanelOrientationLeftUp,
@@ -100,3 +104,18 @@ struct QueuedConfigTiming {
   // The time when the display will start to refresh at the new vsync period.
   int64_t new_vsync_time_ns;
 };
+
+// Enum for HDCP Content Type
+enum class HdcpContentType : int {
+  kType0,  // This corresponds to DRM_MODE_HDCP_CONTENT_TYPE0
+  kType1   // This corresponds to DRM_MODE_HDCP_CONTENT_TYPE1
+};
+
+// Enum for HDCP Status
+enum class ContentProtection {
+  kUndesired,  // This corresponds to DRM_MODE_CONTENT_PROTECTION_UNDESIRED
+  kDesired,    // This corresponds to DRM_MODE_CONTENT_PROTECTION_DESIRED
+  kEnabled,    // This corresponds to DRM_MODE_CONTENT_PROTECTION_ENABLED
+};
+
+}  // namespace android::drm_hwcomposer

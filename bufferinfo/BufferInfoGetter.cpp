@@ -14,40 +14,39 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
-
 #include "BufferInfoGetter.h"
-#include "BufferInfoMapperMetadata.h"
 
+#include <cutils/native_handle.h>
+#include <drm/drm_fourcc.h>
+#include <hardware/gralloc.h>
+#include <hardware/hardware.h>
 #include <sys/stat.h>
-#include <sys/types.h>
-#include <unistd.h>
-#include <xf86drm.h>
-#include <xf86drmMode.h>
+#include <system/graphics-base-v1.0.h>
 
-#include <mutex>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <utility>
 
+#include "bufferinfo/GrallocBufferHandle.h"
 #include "utils/log.h"
-#include "utils/properties.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
+
+// NOLINTNEXTLINE
+static std::unique_ptr<BufferInfoGetter> g_buffer_info_getter;
+
+void BufferInfoGetter::Init(std::unique_ptr<BufferInfoGetter> getter) {
+  g_buffer_info_getter = std::move(getter);
+}
 
 BufferInfoGetter *BufferInfoGetter::GetInstance() {
-  static std::unique_ptr<BufferInfoGetter> inst;
-  if (!inst) {
-#if defined(USE_IMAPPER4_METADATA_API)
-    inst.reset(BufferInfoMapperMetadata::CreateInstance());
-    if (!inst) {
-      ALOGW(
-          "Generic buffer getter is not available. Falling back to legacy...");
-    }
-#endif
-    if (!inst) {
-      inst = LegacyBufferInfoGetter::CreateInstance();
-    }
-  }
+  return g_buffer_info_getter.get();
+}
 
-  return inst.get();
+std::shared_ptr<GrallocBufferHandle> BufferInfoGetter::Import(
+    buffer_handle_t handle) {
+  return GrallocBufferHandle::Create(handle);
 }
 
 std::optional<BufferUniqueId> BufferInfoGetter::GetUniqueId(
@@ -122,4 +121,4 @@ LegacyBufferInfoGetter::CreateInstance() {
   return nullptr;
 }
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

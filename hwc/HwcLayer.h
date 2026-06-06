@@ -16,16 +16,19 @@
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <optional>
+#include <utility>
 
 #include "bufferinfo/BufferInfo.h"
-#include "bufferinfo/BufferInfoGetter.h"
+#include "compositor/DisplayInfo.h"
 #include "compositor/LayerData.h"
 #include "utils/fd.h"
 
-namespace android {
+namespace android::drm_hwcomposer {
 
-class HwcDisplay;
+class ICompositorDisplay;
 
 class FrontendLayerBase {
  public:
@@ -35,27 +38,18 @@ class FrontendLayerBase {
 class HwcLayer {
  public:
   struct Buffer {
-    int32_t slot_id;
-    std::optional<BufferInfo> bi;
-  };
-  struct Slot {
-    int32_t slot_id;
+    BufferInfo bi;
+    std::shared_ptr<IDrmFbIdHandle> fb;
     SharedFd fence;
-  };
-  enum class CompositionType {
-    kInvalid,
-    kClient,
-    kDevice,
-    kSolidColor,
-    kCursor
   };
   // A set of properties to be validated.
   struct LayerProperties {
-    std::optional<Buffer> slot_buffer;
-    std::optional<Slot> active_slot;
+    std::optional<Buffer> buffer;
     std::optional<BufferBlendMode> blend_mode;
-    std::optional<BufferColorSpace> color_space;
+    std::optional<BufferColorEncoding> color_encoding;
     std::optional<BufferSampleRange> sample_range;
+    std::optional<Colorspace> colorspace;
+    std::optional<TransferFunction> transfer_func;
     std::optional<CompositionType> composition_type;
     std::optional<DstRectInfo> display_frame;
     std::optional<float> alpha;
@@ -63,10 +57,10 @@ class HwcLayer {
     std::optional<LayerTransform> transform;
     std::optional<uint32_t> z_order;
     std::optional<DamageInfo> damage;
+    std::optional<float> brightness;
   };
 
-  explicit HwcLayer(HwcDisplay *parent_display) : parent_(parent_display){};
-
+  explicit HwcLayer(ICompositorDisplay *parent_display);
   CompositionType GetSfType() const {
     return sf_type_;
   }
@@ -80,6 +74,13 @@ class HwcLayer {
     validated_type_ = type;
   }
   bool IsTypeChanged() const {
+    // Occluded layers are exposed as client composited to
+    // SurfaceFlinger.
+    if (sf_type_ == CompositionType::kClient &&
+        validated_type_ == CompositionType::kDeviceOccluded) {
+      return false;
+    }
+
     return sf_type_ != validated_type_;
   }
 
@@ -95,7 +96,7 @@ class HwcLayer {
     return z_order_;
   }
 
-  auto &GetLayerData() {
+  const LayerData &GetLayerData() const {
     return layer_data_;
   }
 
@@ -109,7 +110,15 @@ class HwcLayer {
     frontend_private_data_ = std::move(data);
   }
 
+  // Returns the number of pixel operations this layer would require if it were
+  // client-composited.
+  uint32_t GetPixOps() const;
+
  private:
+  void PopulateLayerData();
+
+  friend class CompositorTestUtils;
+
   // sf_type_ stores the initial type given to us by surfaceflinger,
   // validated_type_ stores the type after running ValidateDisplay
   CompositionType sf_type_ = CompositionType::kInvalid;
@@ -125,29 +134,24 @@ class HwcLayer {
    * layer, at this moment HWC@2 API can't specify blending mode for this layer,
    * but Mapper@4 can do that
    */
-  BufferColorSpace color_space_{};
+  BufferColorEncoding color_encoding_{};
   BufferSampleRange sample_range_{};
   BufferBlendMode blend_mode_{};
+  Colorspace colorspace_{};
+  TransferFunction transfer_func_{};
+  std::optional<float> brightness_{};
 
   bool prior_buffer_scanout_flag_{};
 
-  HwcDisplay *const parent_;
+  ICompositorDisplay *const parent_;
 
   std::shared_ptr<FrontendLayerBase> frontend_private_data_;
 
-  std::optional<int32_t> active_slot_id_;
-  struct BufferSlot {
-    BufferInfo bi;
-    std::shared_ptr<DrmFbIdHandle> fb;
-  };
-  std::map<int32_t /*slot*/, BufferSlot> slots_;
-
-  bool ImportFb(BufferSlot &slot) const;
+  bool has_buffer_set_ = false;
 
  public:
-  void PopulateLayerData();
-  void ClearSlots();
+  void InvalidateBuffer();
   bool IsLayerUsableAsDevice() const;
 };
 
-}  // namespace android
+}  // namespace android::drm_hwcomposer

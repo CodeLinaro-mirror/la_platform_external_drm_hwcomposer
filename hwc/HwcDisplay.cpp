@@ -14,91 +14,92 @@
  * limitations under the License.
  */
 
-#define LOG_TAG "drmhwc"
 #define ATRACE_TAG ATRACE_TAG_GRAPHICS
 
 #include "HwcDisplay.h"
 
-#include <sync/sync.h>
-#include <ui/ColorSpace.h>
+#include <cutils/trace.h>
+#include <drm/drm_mode.h>
+#include <linux/time.h>
+#include <ui/GraphicTypes.h>
+#include <utils/Trace.h>
+#include <xf86drmMode.h>
 
-#include "backend/Backend.h"
+#include <algorithm>
+#include <array>
+#include <cinttypes>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "backend/BackendDisplayCapabilities.h"
 #include "backend/BackendManager.h"
+#include "bufferinfo/BufferInfo.h"
+#include "compositor/CompositionPlanner.h"
 #include "compositor/DisplayInfo.h"
+#include "compositor/FlatteningController.h"
+#include "compositor/HdcpController.h"
+#include "compositor/LayerData.h"
+#include "compositor/LayerToPlaneJoiningPlan.h"
+#include "drm/DrmAtomicStateManager.h"
 #include "drm/DrmConnector.h"
+#include "drm/DrmCrtc.h"
+#include "drm/DrmDevice.h"
 #include "drm/DrmDisplayPipeline.h"
+#include "drm/DrmFbImporter.h"
 #include "drm/DrmHwc.h"
+#include "drm/VSyncWorker.h"
+#include "hwc/HwcDisplayConfigs.h"
+#include "hwc/HwcLayer.h"
+#include "stats/DisplayConfigurationResultReporter.h"
+#include "stats/DisplayHotplugConnectModeDetectedAtomReporter.h"
+#include "stats/Stats.h"
+#include "utils/ColorUtil.h"
+#include "utils/EdidWrapper.h"
+#include "utils/SysfsBacklightController.h"
+#include "utils/fd.h"
+#include "utils/log.h"
 #include "utils/properties.h"
 
-using ::android::DrmDisplayPipeline;
-using ColorGamut = ::android::ColorSpace;
+namespace android::drm_hwcomposer {
 
-namespace android {
+using FlattenReason = CompositionPlanner::FlattenReason;
 
 namespace {
 
-constexpr int kCtmRows = 3;
-constexpr int kCtmCols = 3;
+// NOLINTBEGIN(misc-include-cleaner)
+constexpr auto kFlatteningTimeout = 1s;
+constexpr auto kHdcpRetryTimeout = 1s;
+// NOLINTEND(misc-include-cleaner)
 
 bool float_equals(float a, float b) {
   const float epsilon = 0.001F;
   return std::abs(a - b) < epsilon;
 }
 
-uint64_t To3132FixPt(float in) {
-  constexpr uint64_t kSignMask = (1ULL << 63);
-  constexpr uint64_t kValueMask = ~(1ULL << 63);
-  constexpr auto kValueScale = static_cast<float>(1ULL << 32);
-  if (in < 0)
-    return (static_cast<uint64_t>(-in * kValueScale) & kValueMask) | kSignMask;
-  return static_cast<uint64_t>(in * kValueScale) & kValueMask;
-}
-
 bool TransformHasOffsetValue(const float *matrix) {
   for (int i = 12; i < 14; i++) {
     if (!float_equals(matrix[i], 0.F)) {
-      ALOGW("DRM API does not support CTM with offsets.");
       return true;
     }
   }
   return false;
 }
 
-auto ToColorTransform(const std::array<float, 16> &color_transform_matrix) {
-  /* HAL provides a 4x4 float type matrix:
-   * | 0  1  2  3|
-   * | 4  5  6  7|
-   * | 8  9 10 11|
-   * |12 13 14 15|
-   *
-   * R_out = R*0 + G*4 + B*8 + 12
-   * G_out = R*1 + G*5 + B*9 + 13
-   * B_out = R*2 + G*6 + B*10 + 14
-   *
-   * DRM expects a 3x3 s31.32 fixed point matrix:
-   * out   matrix    in
-   * |R|   |0 1 2|   |R|
-   * |G| = |3 4 5| x |G|
-   * |B|   |6 7 8|   |B|
-   *
-   * R_out = R*0 + G*1 + B*2
-   * G_out = R*3 + G*4 + B*5
-   * B_out = R*6 + G*7 + B*8
-   */
-  auto color_matrix = std::make_shared<drm_color_ctm>();
-  for (int i = 0; i < kCtmCols; i++) {
-    for (int j = 0; j < kCtmRows; j++) {
-      constexpr int kInCtmRows = 4;
-      color_matrix->matrix[(i * kCtmRows) + j] = To3132FixPt(
-          color_transform_matrix[(j * kInCtmRows) + i]);
-    }
-  }
-  return color_matrix;
-}
-
 }  // namespace
 
-auto HwcDisplay::GetDisplayName() -> std::string {
+auto HwcDisplay::GetDisplayName() const -> std::string {
   std::ostringstream stream;
   if (IsInHeadlessMode()) {
     stream << "null-display";
@@ -127,7 +128,12 @@ HwcDisplay::HwcDisplay(DisplayHandle handle, bool is_virtual, DrmHwc *hwc)
   // operations
   writeback_layer_ = std::make_unique<HwcLayer>(this);
 
-  identity_color_matrix_ = ToColorTransform(kIdentityMatrix);
+  identity_color_matrix_ = std::make_shared<HalColorTransforMatrix>(
+      kIdentityMatrix);
+
+  display_mode_reporter_ = DisplayHotplugConnectModeDetectedAtomReporter::
+      Create();
+  config_result_reporter_ = DisplayConfigurationResultReporter::Create();
 }
 
 void HwcDisplay::SetColorTransformMatrix(
@@ -147,7 +153,8 @@ void HwcDisplay::SetColorTransformMatrix(
   }
 
   ctm_has_offset_ = TransformHasOffsetValue(color_transform_matrix.data());
-  color_matrix_ = ToColorTransform(color_transform_matrix);
+  color_matrix_ = std::make_shared<HalColorTransforMatrix>(
+      color_transform_matrix);
 }
 
 void HwcDisplay::SetColorMatrixToIdentity() {
@@ -191,37 +198,67 @@ const HwcDisplayConfig *HwcDisplay::GetNextConfig() const {
   return GetCurrentConfig();
 }
 
+void HwcDisplay::SetHdrHeadroom() {
+  float hdr_luminance[3]{kDefaultMaxLuminance, kDefaultMaxLuminance, 0.F};
+  GetEdid()->GetHdrLuminance(&hdr_luminance[0], &hdr_luminance[1],
+                             &hdr_luminance[2]);
+  float max_lum = hdr_luminance[0] > 0.F ? hdr_luminance[0]
+                                         : kDefaultMaxLuminance;
+  hdr_headroom_ = max_lum / kHdrReferenceLuminance;
+}
+
 void HwcDisplay::SetOutputType(OutputType hdr_output_type) {
   switch (hdr_output_type) {
-    case OutputType::kHdr10: {
-      SetHdrOutputMetadata(ui::Hdr::HDR10);
-      min_bpc_ = 8;
-      colorspace_ = Colorspace::kBt2020Rgb;
-      break;
-    }
     case OutputType::kSystem: {
       std::vector<ui::Hdr> hdr_types;
       GetEdid()->GetSupportedHdrTypes(hdr_types);
       if (!hdr_types.empty()) {
-        SetHdrOutputMetadata(hdr_types.front());
+        SetHdrHeadroom();
+        auto type = hdr_types.front();
+        switch (type) {
+          case ui::Hdr::HDR10:
+            SetHdrOutputMetadata(ColorGamut::BT2020(), TransferFunction::kPq);
+            break;
+          case ui::Hdr::HLG:
+            SetHdrOutputMetadata(ColorGamut::BT2020(), TransferFunction::kHlg);
+            break;
+          default:
+            ALOGW("HDR type %d is not supported, using Display BT2020 instead.",
+                  static_cast<int>(type));
+            SetHdrOutputMetadata(ColorGamut::BT2020(),
+                                 TransferFunction::kSmpte170M);
+            break;
+        }
         min_bpc_ = 8;
-        colorspace_ = Colorspace::kBt2020Rgb;
         break;
       }
       [[fallthrough]];
     }
+    case OutputType::kHdr10: {
+      SetHdrHeadroom();
+      SetHdrOutputMetadata(ColorGamut::BT2020(), TransferFunction::kPq);
+      min_bpc_ = 8;
+      break;
+    }
+    case OutputType::kSdr:
+      hdr_headroom_ = {};
+      hdr_metadata_ = std::make_shared<hdr_output_metadata>();
+      min_bpc_ = 6;
+      transfer_func_ = TransferFunction::kSrgb;
+      break;
     case OutputType::kInvalid:
       [[fallthrough]];
-    case OutputType::kSdr:
-      [[fallthrough]];
     default:
-      hdr_metadata_.reset();
+      hdr_headroom_ = {};
+      hdr_metadata_ = std::make_shared<hdr_output_metadata>();
       min_bpc_ = 6;
-      colorspace_ = Colorspace::kDefault;
+      transfer_func_ = TransferFunction::kUnknown;
   }
 }
 
 HwcDisplay::ConfigError HwcDisplay::SetConfig(ConfigId config) {
+  ATRACE_CALL();
+
   const HwcDisplayConfig *new_config = GetConfig(config);
   if (new_config == nullptr) {
     ALOGE("Could not find active mode for %u", config);
@@ -229,12 +266,12 @@ HwcDisplay::ConfigError HwcDisplay::SetConfig(ConfigId config) {
   }
   if (IsInHeadlessMode()) {
     configs_.active_config_id = config;
+    hwc_->LogRefreshRateChanges();
     return ConfigError::kNone;
   }
 
   ALOGV("Create modeset commit.");
-  // Disable HDR for internal panels due to b/404620167
-  if (GetPipe().connector->Get()->IsExternal())
+  if (hwc_->GetResMan().UseColorPipeline())
     SetOutputType(new_config->output_type);
 
   // Create atomic commit args for a blocking modeset. There's no need to do a
@@ -243,7 +280,7 @@ HwcDisplay::ConfigError HwcDisplay::SetConfig(ConfigId config) {
   AtomicCommitArgs commit_args = CreateModesetCommit(new_config,
                                                      modeset_layer_data);
   commit_args.blocking = true;
-  if (!GetPipe().atomic_state_manager->ExecuteAtomicCommit(commit_args)) {
+  if (!ExecuteAtomicCommit(commit_args)) {
     ALOGE("Blocking config failed.");
     return HwcDisplay::ConfigError::kConfigFailed;
   }
@@ -251,8 +288,9 @@ HwcDisplay::ConfigError HwcDisplay::SetConfig(ConfigId config) {
   ALOGV("Blocking config succeeded.");
   configs_.active_config_id = config;
   staged_mode_config_id_.reset();
-  vsync_worker_->SetVsyncPeriodNs(new_config->mode.GetVSyncPeriodNs());
   // set new vsync period
+  vsync_worker_->SetVsyncPeriodNs(new_config->mode.GetVSyncPeriodNs());
+  hwc_->LogRefreshRateChanges();
   return ConfigError::kNone;
 }
 
@@ -269,35 +307,44 @@ auto HwcDisplay::QueueConfig(ConfigId config, int64_t desired_time,
     return ConfigError::kSeamlessNotAllowed;
   }
 
-  // Request a refresh from the client one vsync period before the desired time.
-  out_timing->refresh_time_ns = desired_time -
+  // Estimate the timestamp of the next vsync after the desired time.
+  int64_t next_vsync = vsync_worker_->GetNextVsyncTimestamp(desired_time);
+
+  // Request a refresh from the client one vsync period before the estimated
+  // timestamp.
+  out_timing->refresh_time_ns = next_vsync -
                                 current_config->mode.GetVSyncPeriodNs();
-  out_timing->new_vsync_time_ns = desired_time;
+  out_timing->new_vsync_time_ns = next_vsync;
 
   // Queue the config change timing to be consistent with the requested
   // refresh time.
   staged_mode_change_time_ = out_timing->refresh_time_ns;
   staged_mode_config_id_ = config;
 
-  // Allow HDR only on external displays
   if (current_config && !IsInHeadlessMode() &&
-      GetPipe().connector->Get()->IsExternal()) {
+      hwc_->GetResMan().UseColorPipeline()) {
     SetOutputType(current_config->output_type);
   }
 
   // Enable vsync events until the mode has been applied.
   vsync_worker_->SetVsyncTimestampTracking(true);
 
+  hwc_->LogRefreshRateChanges();
   return ConfigError::kNone;
 }
 
-auto HwcDisplay::ValidateStagedComposition() -> std::vector<ChangedLayer> {
+auto HwcDisplay::ValidateStagedComposition() -> ValidateResult {
+  if (validated_composition_.has_value()) {
+    ALOGE("%s: Previously validated composition was not presented", __func__);
+    validated_composition_.reset();
+  }
+
   if (IsInHeadlessMode()) {
     return {};
   }
 
   if (layers_.empty()) {
-    ALOGI("No layers to validate.");
+    ALOGV("No layers to validate.");
     return {};
   }
 
@@ -307,27 +354,49 @@ auto HwcDisplay::ValidateStagedComposition() -> std::vector<ChangedLayer> {
    */
   for (auto &l : layers_) {
     l.second.SetPriorBufferScanOutFlag(l.second.GetValidatedType() !=
-                                       HwcLayer::CompositionType::kClient);
-
-    /* Populate layer data for layers that might be mapped to a drm plane. */
-    if (l.second.GetSfType() == HwcLayer::CompositionType::kDevice ||
-        l.second.GetSfType() == HwcLayer::CompositionType::kCursor) {
-      l.second.PopulateLayerData();
-    }
+                                       CompositionType::kClient);
   }
 
-  // ValidateDisplay modifies the composition type in layers_ which can be
-  // checked to see which layers' composition strategies have changed.
-  backend_->ValidateDisplay(this);
+  // Notify the flattening controller of a new frame.
+  if (layers_.size() <= 1) {
+    flatcon_->DisableFlattening();
+  } else {
+    flatcon_->NewFrame();
+  }
+
+  validated_composition_.emplace(pipeline_->planner->ValidateDisplay(this));
 
   // Iterate through the layers to find which layers actually changed.
   std::vector<ChangedLayer> changed_layers;
-  for (auto &l : layers_) {
-    if (l.second.IsTypeChanged()) {
-      changed_layers.emplace_back(l.first, l.second.GetValidatedType());
+  for (auto &[id, layer] : layers_) {
+    // Set the validated type
+    auto it = validated_composition_->composition_types.find(&layer);
+    ALOGE_IF(it == validated_composition_->composition_types.end(),
+             "Backend did not composite layer %" PRId64 "", id);
+    if (it != validated_composition_->composition_types.end()) {
+      layer.SetValidatedType(it->second);
+    }
+    if (layer.IsTypeChanged()) {
+      changed_layers.emplace_back(id, layer.GetValidatedType());
     }
   }
-  return changed_layers;
+
+  // Get the layer id for the punch out layers.
+  std::vector<ILayerId> punch_out_layers;
+  for (const auto *layer : validated_composition_->punch_out_layers) {
+    const auto it = std::find_if(layers_.begin(), layers_.end(),
+                                 [&](const auto &pair) {
+                                   return &pair.second == layer;
+                                 });
+    if (it != layers_.end()) {
+      punch_out_layers.push_back(it->first);
+    }
+  }
+
+  return ValidateResult{
+      .changed_layers = std::move(changed_layers),
+      .punch_out_layers = std::move(punch_out_layers),
+  };
 }
 
 auto HwcDisplay::GetDisplayBoundsMm() -> std::pair<int32_t, int32_t> {
@@ -352,19 +421,32 @@ auto HwcDisplay::AcceptValidatedComposition() -> void {
   }
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 auto HwcDisplay::PresentStagedComposition(
     std::optional<int64_t> desired_present_time, SharedFd &out_present_fence,
     std::vector<ReleaseFence> &out_release_fences) -> bool {
+  ATRACE_CALL();
+
   if (IsInHeadlessMode()) {
     return true;
   }
 
   if (layers_.empty()) {
-    ALOGI("No layers to present.");
+    ALOGV("No layers to present.");
     return true;
   }
 
-  ++total_stats_.total_frames;
+  CompositionAttributes attributes{.display_handle = handle_};
+  CompositionStats stats{};
+  ++stats.total_frames;
+  stats.layer_count += layers_.size();
+
+  // With multiple displays configured at different refresh rates,
+  // desired_present_time can be up to almost 2 vsync periods away for the
+  // slower display. WaitLastFrame() should be called before
+  // WaitForPresenttime(), otherwise  can lead to a situation where hwc sleeps
+  // for up to 1.25 vsync period and blocks viable presents in SurfaceFlinger.
+  GetPipe().atomic_state_manager->WaitLastFrame();
 
   uint32_t vperiod_ns = GetCurrentVsyncPeriodNs();
   if (desired_present_time && vperiod_ns != 0) {
@@ -375,13 +457,74 @@ auto HwcDisplay::PresentStagedComposition(
     WaitForPresentTime(desired_present_time.value(), vperiod_ns);
   }
 
-  AtomicCommitArgs a_args{};
-  if (!CreateComposition(a_args)) {
-    ++total_stats_.failed_kms_present;
+  // Check if validation was performed and update related stats. Otherwise
+  // populate the composition types now.
+  if (validated_composition_.has_value()) {
+    attributes.validation_result = validated_composition_->flatten_reason ==
+                                           FlattenReason::kValidateFailed
+                                       ? ValidationResult::kFailure
+                                       : ValidationResult::kSuccess;
+    attributes.flatten_reason = validated_composition_->flatten_reason;
+    if (validated_composition_->flatten_reason ==
+        FlattenReason::kValidateFailed) {
+      ++stats.failed_kms_validate;
+    } else if (validated_composition_->flatten_reason ==
+               FlattenReason::kStaticScene) {
+      ++stats.frames_flattened;
+    }
+    if (validated_composition_->cursor_plane_validated.has_value()) {
+      if (validated_composition_->cursor_plane_validated.value()) {
+        ++stats.cursor_plane_frames;
+      } else {
+        ++stats.failed_kms_cursor_validate;
+      }
+    }
+  } else {
+    attributes.validation_result = ValidationResult::kSkip;
+    validated_composition_ = CompositionPlanner::ValidatedComposition{};
+    for (const auto &[id, layer] : layers_) {
+      validated_composition_->composition_types
+          .emplace(&layer, layer.GetValidatedType());
+    }
+  }
+
+  bool has_client = false;
+  for (const auto &[id, layer] : layers_) {
+    stats.total_pixops += layer.GetPixOps();
+    switch (layer.GetValidatedType()) {
+      case CompositionType::kClient:
+        has_client = true;
+        stats.gpu_pixops += layer.GetPixOps();
+        break;
+      case CompositionType::kDevice:
+      case CompositionType::kCursor:
+        ++stats.used_plane_count;
+        break;
+      case CompositionType::kSolidColor:
+        break;
+      case CompositionType::kInvalid:
+        ALOGE("Invalid layer type: %d",
+              static_cast<int>(layer.GetValidatedType()));
+        break;
+      // Occlusion is achieved by dropping the layer.
+      case CompositionType::kDeviceOccluded:
+        break;
+    }
+  }
+
+  if (has_client) {
+    ++stats.used_plane_count;
+  }
+
+  if (!CommitStagedComposition(out_present_fence)) {
+    attributes.present_failed = true;
+    ++stats.failed_kms_present;
+    comp_stats_[attributes] += stats;
     return false;
   }
 
-  out_present_fence = a_args.out_fence;
+  attributes.present_failed = false;
+  comp_stats_[attributes] += stats;
 
   // Reset the hdr output metadata blobs so we don't apply it repeatedly.
   hdr_metadata_.reset();
@@ -391,6 +534,8 @@ auto HwcDisplay::PresentStagedComposition(
   if (!out_present_fence) {
     return true;
   }
+
+  vsync_worker_->AddLastPresentFence(out_present_fence);
 
   for (auto &l : layers_) {
     if (l.second.GetPriorBufferScanOutFlag()) {
@@ -415,7 +560,7 @@ auto HwcDisplay::GetRawEdid() -> std::vector<uint8_t> {
   return {edid_data, edid_data + blob->length};
 }
 
-auto HwcDisplay::GetPort() -> uint8_t {
+auto HwcDisplay::GetPort() const -> uint8_t {
   if (IsInHeadlessMode()) {
     return 0;
   }
@@ -433,7 +578,7 @@ auto HwcDisplay::GetPort() -> uint8_t {
           (kConnectorIdx & kConnectorBitMask));
 }
 
-auto HwcDisplay::GetDisplayType() -> DisplayType {
+auto HwcDisplay::GetDisplayType() const -> DisplayType {
   if (is_virtual_) {
     return kVirtual;
   }
@@ -449,7 +594,7 @@ auto HwcDisplay::GetDisplayType() -> DisplayType {
     return kInternal;
   }
 
-  auto displays = GetHwc()->GetResMan().GetInternalDisplayNames();
+  auto displays = hwc_->GetResMan().GetInternalDisplayNames();
   if (!displays.empty()) {
     std::string name = GetPipe().connector->Get()->GetName();
     const bool is_internal = (displays.find(name) != displays.end());
@@ -484,29 +629,89 @@ void HwcDisplay::SetVsyncCallbacksEnabled(bool enabled) {
   vsync_worker_->SetTimestampCallback(std::move(callback));
 }
 
-bool HwcDisplay::SetDisplayEnabled(bool enabled) {
+bool HwcDisplay::IsDozeSupported() const {
+  if (IsInHeadlessMode()) {
+    return false;
+  }
+  return BackendManager::GetInstance().IsDozeSupported(
+      GetPipe().device->GetName());
+}
+
+bool HwcDisplay::IsDozeSuspendSupported() const {
+  if (IsInHeadlessMode()) {
+    return false;
+  }
+  return BackendManager::GetInstance().IsDozeSuspendSupported(
+      GetPipe().device->GetName());
+}
+
+bool HwcDisplay::IsSuspendSupported() const {
+  if (IsInHeadlessMode()) {
+    return false;
+  }
+  return BackendManager::GetInstance().IsSuspendSupported(
+      GetPipe().device->GetName());
+}
+
+HwcDisplay::Error HwcDisplay::SetPowerMode(PowerMode mode) {
+  // Check support before headless because VTS expects headless mode to not
+  // support these.
+  if (mode == PowerMode::kDoze && !IsDozeSupported()) {
+    return HwcDisplay::Error::kUnsupported;
+  }
+  if (mode == PowerMode::kDozeSuspend && !IsDozeSuspendSupported()) {
+    return HwcDisplay::Error::kUnsupported;
+  }
+  if (mode == PowerMode::kSuspend && !IsSuspendSupported()) {
+    return HwcDisplay::Error::kUnsupported;
+  }
+
+  if (IsInHeadlessMode()) {
+    return HwcDisplay::Error::kNone;
+  }
+  bool enabled = mode != PowerMode::kOff;
+
+  // If the request is to enable the display, the CRTC is not active, and an
+  // active config is set, try to reconfigure the pipeline with SetConfig.
+  if (enabled) {
+    if (GetPipe().atomic_state_manager->IsActive()) {
+      return HwcDisplay::Error::kNone;
+    }
+
+    const HwcDisplayConfig *last_requested_config = GetLastRequestedConfig();
+    if (last_requested_config) {
+      if (SetConfig(last_requested_config->id) != ConfigError::kNone) {
+        ALOGE("Failed to set config to re-enable display after teardown.");
+        return HwcDisplay::Error::kBadParameter;
+      }
+    }
+  }
+
+  // Set the display active state.
+  AtomicCommitArgs a_args{};
+  a_args.blocking = true;
+  a_args.power_mode = mode;
+  if (!enabled) {
+    a_args.teardown = true;
+  }
+
+  const bool commit_success = ExecuteAtomicCommit(a_args).has_value();
+  ALOGE_IF(!commit_success, "Failed to set display active: %s.",
+           enabled ? "enabled" : "disabled");
+  // If setting to |enabled|, log the error and return true. The next frame
+  // update will try to set it to active again.
+  if (!commit_success && !enabled) {
+    return HwcDisplay::Error::kBadParameter;
+  }
+  return HwcDisplay::Error::kNone;
+}
+
+bool HwcDisplay::GetDisplayEnabled() const {
   if (IsInHeadlessMode()) {
     return true;
   }
-  if (enabled) {
-    /*
-     * Setting the display to active before we have a composition
-     * can break some drivers, so skip setting a_args.active to
-     * true, as the next composition frame will implicitly activate
-     * the display
-     */
-    return GetPipe().atomic_state_manager->ActivateDisplayUsingDPMS() == 0;
-  };
 
-  // Disable the display.
-  AtomicCommitArgs a_args{};
-  a_args.active = false;
-
-  const bool commit_success = GetPipe()
-                                  .atomic_state_manager->ExecuteAtomicCommit(
-                                      a_args);
-  ALOGE_IF(!commit_success, "Failed to apply the dpms composition.");
-  return commit_success;
+  return GetPipe().atomic_state_manager->IsActive();
 }
 
 void HwcDisplay::SetPipeline(std::shared_ptr<DrmDisplayPipeline> pipeline) {
@@ -518,41 +723,34 @@ void HwcDisplay::SetPipeline(std::shared_ptr<DrmDisplayPipeline> pipeline) {
     bool success = Init();
     ALOGE_IF(!success, "Failed to init HwcDisplay after setting pipeline.");
     hwc_->ScheduleHotplugEvent(handle_, DrmHwc::kConnected);
+    if (pipeline_) {
+      LogModesOnHotplug();
+    }
   } else {
     hwc_->ScheduleHotplugEvent(handle_, DrmHwc::kDisconnected);
   }
-
-  wa_sync_fence_before_commit_ = pipeline_ &&
-                                 pipeline_->device->GetName() == "xe" &&
-                                 Properties::GetEnableXeWorkaround();
-  ALOGW_IF(wa_sync_fence_before_commit_,
-           "Enabled wa_sync_fence_before_commit_");
 }
 
 void HwcDisplay::Deinit() {
   if (pipeline_ != nullptr) {
     AtomicCommitArgs a_args{};
-    a_args.composition = std::make_shared<DrmKmsPlan>();
-    GetPipe().atomic_state_manager->ExecuteAtomicCommit(a_args);
+    a_args.composition = std::make_shared<LayerToPlaneJoiningPlan>();
+    ExecuteAtomicCommit(a_args);
     a_args.composition = {};
-    a_args.active = false;
+    a_args.power_mode = PowerMode::kOff;
     a_args.teardown = true;
-    GetPipe().atomic_state_manager->ExecuteAtomicCommit(a_args);
+    ExecuteAtomicCommit(a_args);
 
-    current_plan_.reset();
-    backend_.reset();
-    if (flatcon_) {
-      flatcon_->StopThread();
-      flatcon_.reset();
-    }
+    validated_composition_.reset();
+    flatcon_.reset();
+    hdcpcon_.reset();
+    backlight_controller_.reset();
   }
 
   if (vsync_worker_) {
     vsync_worker_->StopThread();
     vsync_worker_ = {};
   }
-
-  client_layer_.ClearSlots();
 }
 
 bool HwcDisplay::Init() {
@@ -565,14 +763,46 @@ bool HwcDisplay::Init() {
   }
 
   if (!IsInHeadlessMode()) {
-    auto ret = BackendManager::GetInstance().SetBackendForDisplay(this);
-    if (ret) {
-      ALOGE("Failed to set backend for d=%d %d\n", int(handle_), ret);
-      return false;
-    }
     auto flatcbk = (struct FlatConCallbacks){
         .trigger = [this]() { hwc_->SendRefreshEventToClient(handle_); }};
-    flatcon_ = FlatteningController::CreateInstance(flatcbk);
+    flatcon_ = std::make_unique<FlatteningController>(handle_, flatcbk,
+                                                      kFlatteningTimeout);
+
+    if (IsHdcpPropertyPresent()) {
+      ALOGI("HDCP properties found on display %d", int(handle_));
+      auto hdcpconcbks = (struct HdcpConCallbacks){
+          .notify_hdcp_status =
+              [this](std::optional<HdcpContentType> level) {
+                hwc_->SendHdcpLevelsChangedEventToClient(handle_, level);
+              },
+          .trigger_retry_frame =
+              [this]() { hwc_->SendRefreshEventToClient(handle_); }};
+      hdcpcon_ = std::make_unique<HdcpController>(&GetPipe(), hdcpconcbks,
+                                                  kHdcpRetryTimeout);
+    }
+
+#if HAS_LIBDISPLAY_INFO
+    auto edid = LibdisplayEdidWrapper::Create(
+        pipeline_->connector->Get()->GetEdidBlob());
+    if (edid) {
+      edid_wrapper_ = std::move(edid);
+    } else {
+      ALOGW("Failed to create a LibdisplayInfo parser.");
+    }
+#endif
+
+    // Attempt to initialize backlight
+    auto backlights = SysfsBacklightController::EnumerateBacklights();
+    for (const auto &name : backlights) {
+      // TODO(seanpaul): logic to associate backlight with connector
+      backlight_controller_ = SysfsBacklightController::CreateInstanceFromName(
+          name);
+      if (backlight_controller_) {
+        ALOGI("Associated backlight %s with display %d", name.c_str(),
+              static_cast<int>(handle_));
+        break;
+      }
+    }
   }
 
   HwcLayer::LayerProperties lp;
@@ -601,14 +831,15 @@ bool HwcDisplay::Init() {
   return true;
 }
 
-std::optional<PanelOrientation> HwcDisplay::getDisplayPhysicalOrientation() {
+std::optional<PanelOrientation> HwcDisplay::getDisplayPhysicalOrientation()
+    const {
   if (IsInHeadlessMode()) {
     // The pipeline can be nullptr in headless mode, so return the default
     // "normal" mode.
     return PanelOrientation::kModePanelOrientationNormal;
   }
 
-  DrmDisplayPipeline &pipeline = GetPipe();
+  const DrmDisplayPipeline &pipeline = GetPipe();
   if (pipeline.connector == nullptr || pipeline.connector->Get() == nullptr) {
     ALOGW(
         "No display pipeline present to query the panel orientation property.");
@@ -633,58 +864,81 @@ auto HwcDisplay::DestroyLayer(ILayerId layer_id) -> bool {
 }
 
 auto HwcDisplay::GetColorModes() -> std::vector<ColorMode> {
-  if (IsInHeadlessMode())
+  if (IsInHeadlessMode()) {
     return {ColorMode::kNative};
+  }
+
+  // Return the backend overrides if they exist.
+  if (GetPipe().capabilities != nullptr) {
+    auto color_mode_overrides = GetPipe().capabilities->GetColorModeOverrides();
+    if (color_mode_overrides) {
+      ALOGI("Using backend ColorMode overrides");
+      return color_mode_overrides.value();
+    }
+  }
+
+  if (!hwc_->GetResMan().UseColorPipeline()) {
+    return {ColorMode::kNative};
+  }
 
   std::vector<ColorMode> modes;
   GetEdid()->GetColorModes(modes);
 
-  if (modes.empty())
-    modes.emplace_back(ColorMode::kNative);
+  if (GetPipe().connector->Get()->IsInternal() &&
+      hwc_->GetResMan().ForceColorMode() >= 0) {
+    auto force_color_mode = static_cast<ColorMode>(
+        hwc_->GetResMan().ForceColorMode());
 
+    if (force_color_mode >= ColorMode::kNative &&
+        force_color_mode <= ColorMode::kDisplayBt2020) {
+      modes.clear();
+      modes.emplace_back(ColorMode::kNative);
+
+      if (force_color_mode != ColorMode::kNative) {
+        modes.emplace_back(force_color_mode);
+      }
+
+      return modes;
+    }
+
+    // TODO(498675364): Disable non-P3 output types until internal panel brightness
+    // adjustment is supported
+    modes.erase(std::remove_if(modes.begin(), modes.end(),
+                               [](ColorMode m) {
+                                 switch (m) {
+                                   case ColorMode::kNative:
+                                   case ColorMode::kDciP3:
+                                   case ColorMode::kDisplayP3:
+                                     return false;
+                                   default:
+                                     return true;
+                                 }
+                               }),
+                modes.end());
+  }
+
+  if (modes.empty()) {
+    modes.emplace_back(ColorMode::kNative);
+  }
   return modes;
 }
 
 void HwcDisplay::SetColorMode(ColorMode mode) {
-  /* Maps to the Colorspace DRM connector property:
-   * https://elixir.bootlin.com/linux/v6.11/source/include/drm/drm_connector.h#L538
-   */
-  switch (mode) {
-    case ColorMode::kNative:
-      colorspace_ = Colorspace::kDefault;
-      break;
-    case ColorMode::kBt601_625:
-    case ColorMode::kBt601_625Unadjusted:
-    case ColorMode::kBt601_525:
-    case ColorMode::kBt601_525Unadjusted:
-      // The DP spec does not say whether this is the 525 or the 625 line version.
-      colorspace_ = Colorspace::kBt601Ycc;
-      break;
-    case ColorMode::kBt709:
-    case ColorMode::kSrgb:
-      colorspace_ = Colorspace::kBt709Ycc;
-      break;
-    case ColorMode::kDciP3:
-    case ColorMode::kDisplayP3:
-      colorspace_ = Colorspace::kDciP3RgbD65;
-      break;
-    case ColorMode::kDisplayBt2020:
-    case ColorMode::kAdobeRgb:
-    case ColorMode::kBt2020:
-    case ColorMode::kBt2100Pq:
-    case ColorMode::kBt2100Hlg:
-      // HDR color modes should be requested during modeset
-      ALOGW("HDR color modes are not supported with this API.");
-      return;
-  }
+  colorspace_ = ColorUtil::ToColorspace(mode);
 }
 
 void HwcDisplay::GetHdrCapabilities(std::vector<ui::Hdr> *types,
                                     float *max_luminance,
                                     float *max_average_luminance,
                                     float *min_luminance) {
-  if (IsInHeadlessMode())
+  if (IsInHeadlessMode() || !hwc_->GetResMan().UseColorPipeline()) {
     return;
+  }
+
+  if (GetPipe().connector->Get()->IsInternal() &&
+      !hwc_->GetResMan().PersistentHdrEnabled()) {
+    return;
+  }
 
   // Return HDR caps only when we have the ability to set HDR
   DrmDisplayPipeline &pipeline = GetPipe();
@@ -697,16 +951,76 @@ void HwcDisplay::GetHdrCapabilities(std::vector<ui::Hdr> *types,
                                 min_luminance);
 }
 
+auto HwcDisplay::IsHdcpPropertyPresent() -> bool {
+  if (IsInHeadlessMode()) {
+    return false;
+  }
+  if (!GetPipe().connector->Get()->GetContentProtectionProperty() ||
+      !GetPipe().connector->Get()->GetHdcpContentTypeProperty()) {
+    return false;
+  }
+  return true;
+}
+
+auto HwcDisplay::StartHdcp() -> bool {
+  /*
+   * Client can request to start Hdcp
+   * If Client requests to start Hdcp, internal state is set to kDesired
+   * else the state stays as Undesired
+   * Since the HDCP Content and Content Protection prop are optional
+   * We need to make sure the connector has these properties else
+   * return a false to indicate that the request to start/stop
+   * HDCP cannot be completed.
+   */
+  if (hdcpcon_ == nullptr) {
+    ALOGE(
+        "Client requested HDCP, but HDCP properties not available on that "
+        "display");
+    return false;
+  }
+  ALOGI("Client requested to start HDCP");
+  hdcpcon_->Start();
+  return true;
+}
+
+auto HwcDisplay::StopHdcp() -> bool {
+  /*
+   * Client or Kernel can Terminate Hdcp
+   * If Client or kernel requests to terminate hdcp, internal state is set to
+   * Undesired Since the HDCP Content and Content Protection prop are optional
+   * We need to make sure the connector has these properties else
+   * return a false to indicate that the request to start/stop
+   * HDCP cannot be completed.
+   */
+  if (hdcpcon_ == nullptr) {
+    ALOGE(
+        "Client requested HDCP, but HDCP properties not available on that "
+        "display");
+    return false;
+  }
+  // Client or Kernel requested HDCP termination. Only act if HDCP is currently
+  // enabled.
+  if (hdcpcon_ &&
+      hdcpcon_->GetHdcpState() == HdcpController::HdcpState::kEnabled) {
+    ALOGI(" Client or Kernel requested to terminate HDCP");
+    hdcpcon_->Terminate();
+  }
+  return true;
+}
+
 AtomicCommitArgs HwcDisplay::CreateModesetCommit(
     const HwcDisplayConfig *config,
     const std::optional<LayerData> &modeset_layer) {
   AtomicCommitArgs args{};
 
+  args.brightness = brightness_;
   args.color_matrix = color_matrix_;
   args.content_type = content_type_;
   args.colorspace = colorspace_;
+  args.transfer_func = transfer_func_;
   args.hdr_metadata = hdr_metadata_;
   args.min_bpc = min_bpc_;
+  args.hdr_headroom = hdr_headroom_;
 
   std::vector<LayerData> composition_layers;
   if (modeset_layer) {
@@ -718,13 +1032,34 @@ AtomicCommitArgs HwcDisplay::CreateModesetCommit(
   }
 
   args.display_mode = config->mode;
-  args.active = true;
-  args.composition = DrmKmsPlan::CreateDrmKmsPlan(GetPipe(),
-                                                  std::move(
-                                                      composition_layers));
+  args.power_mode = PowerMode::kOn;
+  args.composition = LayerToPlaneJoiningPlan::
+      CreateLayerToPlaneJoiningPlan(GetPipe(), std::move(composition_layers));
   ALOGW_IF(!args.composition, "No composition for blocking modeset");
 
   return args;
+}
+
+std::optional<AtomicCommitResult> HwcDisplay::ExecuteAtomicCommit(
+    AtomicCommitArgs &a_args) const {
+  auto res = GetPipe().device->GetAtomicCommitSink().ExecuteAtomicCommit(
+      {{GetPipe().atomic_state_manager.get(), a_args}});
+  // Log successful modesets (seamless and full), including teardowns.
+  ALOGE_IF(res.size() > 1,
+           "More than one result returned for a singular display");
+  if (a_args.display_mode || a_args.power_mode || a_args.teardown) {
+    const bool blocking = a_args.blocking || a_args.power_mode ||
+                          a_args.teardown;
+    LogConfigResult(blocking, res.size() == 1);
+  }
+  if (res.empty()) {
+    return std::nullopt;
+  }
+  if (res.front().first != GetPipe().atomic_state_manager.get()) {
+    ALOGE("Results are for a different state manager.");
+    return std::nullopt;
+  }
+  return res.front().second;
 }
 
 void HwcDisplay::WaitForPresentTime(int64_t present_time,
@@ -752,11 +1087,28 @@ void HwcDisplay::WaitForPresentTime(int64_t present_time,
 
   // Sleep until 75% vsync_period before the desired_vsync.
   int64_t sleep_until = desired_vsync - (quarter_vsync_period * 3);
+
+  ATRACE_NAME("WaitForPresentTime");
+
+  // NOLINTBEGIN
+  std::stringstream oss;
+  oss << "current_time: " << current_time
+      << " next_vsync_time: " << next_vsync_time << " (rel "
+      << ((next_vsync_time - current_time) / 1000000.00) << "ms)"
+      << " desired_vsync: " << desired_vsync << " (rel "
+      << ((desired_vsync - current_time) / 1000000.00) << "ms)"
+      << " vsync_period_ns: " << vsync_period_ns
+      << " sleep_until: " << sleep_until << " (rel "
+      << ((sleep_until - current_time) / 1000000.00) << "ms)";
+  ATRACE_INSTANT(oss.str().c_str());
+  // NOLINTEND
+
   struct timespec sleep_until_ts{};
   constexpr int64_t kOneSecondNs = 1LL * 1000 * 1000 * 1000;
   sleep_until_ts.tv_sec = int(sleep_until / kOneSecondNs);
   sleep_until_ts.tv_nsec = int(sleep_until -
                                (sleep_until_ts.tv_sec * kOneSecondNs));
+  // NOLINTNEXTLINE(misc-include-cleaner)
   clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &sleep_until_ts, nullptr);
 }
 
@@ -768,49 +1120,130 @@ uint32_t HwcDisplay::GetCurrentVsyncPeriodNs() const {
   return config->mode.GetVSyncPeriodNs();
 }
 
-// NOLINTNEXTLINE(readability-function-cognitive-complexity)
-bool HwcDisplay::CreateComposition(AtomicCommitArgs &a_args) {
+bool HwcDisplay::TestComposition(
+    CompositionPlanner::ValidatedComposition &composition) const {
+  ATRACE_CALL();
+
   if (IsInHeadlessMode()) {
-    ALOGE("%s: Display is in headless mode, should never reach here", __func__);
     return true;
   }
+  auto a_args = CreateFrameUpdateCommit(composition);
+  if (!a_args) {
+    return false;
+  }
+  if (GetPipe().device->GetAtomicCommitSink().TestAtomicCommit(
+          {{GetPipe().atomic_state_manager.get(), *a_args}})) {
+    // Put the composition plan into the newly-validated composition. Its owner
+    // is responsible for keeping it alive until commit.
+    composition.composition_plan = a_args->composition;
+    return true;
+  }
+  return false;
+}
 
+std::optional<AtomicCommitArgs> HwcDisplay::CreateFrameUpdateCommit(
+    const CompositionPlanner::ValidatedComposition &composition) const {
+  if (IsInHeadlessMode()) {
+    ALOGE("%s: Display is in headless mode, should never reach here", __func__);
+    return AtomicCommitArgs{};
+  }
+
+  AtomicCommitArgs a_args;
+  a_args.brightness = brightness_;
   a_args.color_matrix = color_matrix_;
   a_args.content_type = content_type_;
   a_args.colorspace = colorspace_;
+  a_args.transfer_func = transfer_func_;
   a_args.hdr_metadata = hdr_metadata_;
   a_args.min_bpc = min_bpc_;
+  a_args.hdr_headroom = hdr_headroom_;
 
-  uint32_t prev_vperiod_ns = GetCurrentVsyncPeriodNs();
-  std::optional<uint32_t> new_vsync_period_ns;
   if (staged_mode_config_id_ &&
       staged_mode_change_time_ <= ResourceManager::GetTimeMonotonicNs()) {
-    const HwcDisplayConfig *staged_config = GetConfig(
-        staged_mode_config_id_.value());
+    const auto *staged_config = GetConfig(staged_mode_config_id_.value());
     if (staged_config == nullptr) {
-      return false;
+      return std::nullopt;
     }
 
-    configs_.active_config_id = staged_mode_config_id_.value();
     a_args.display_mode = staged_config->mode;
     a_args.seamless = true;
-    if (!a_args.test_only) {
-      new_vsync_period_ns = staged_config->mode.GetVSyncPeriodNs();
-    }
   }
 
-  // order the layers by z-order
-  size_t client_layer_count = 0;
-  bool use_client_layer = false;
-  uint32_t client_z_order = UINT32_MAX;
-  std::map<uint32_t, HwcLayer *> z_map;
+  auto hdcp_state = hdcpcon_ ? hdcpcon_->GetHdcpState()
+                             : HdcpController::HdcpState::kUndesired;
+  if (hdcp_state == HdcpController::HdcpState::kDesired) {
+    ALOGI("Requesting HDCP to be enabled with Content Type 1");
+    a_args.content_protection = ContentProtection::kDesired;
+    a_args.hdcp_content_type = HdcpContentType::kType1;
+  }
+  if (hdcp_state == HdcpController::HdcpState::kRetry) {
+    ALOGI("Retrying HDCP to be enabled with Content Type 0");
+    a_args.content_protection = ContentProtection::kDesired;
+    a_args.hdcp_content_type = HdcpContentType::kType0;
+  }
+
+  // Use the cached plan, and update the client target buffer if needed.
+  if (composition.composition_plan != nullptr) {
+    const auto &client_z_order = composition.composition_plan->client_z_order;
+    // Client target buffer may be updated since the composition was validated,
+    // so get the latest LayerData.
+    if (client_z_order.has_value()) {
+      composition.composition_plan->plan[client_z_order.value()]
+          .layer = client_layer_.GetLayerData();
+    }
+    a_args.composition = composition.composition_plan;
+  } else {
+    // Construct a new composition plan.
+    a_args.composition = CreateLayerToPlaneJoiningPlan(
+        composition.composition_types);
+  }
+
+  if (!a_args.composition) {
+    return std::nullopt;
+  }
+
+  // CTM will be applied by the client, don't apply DRM CTM
+  const bool all_client_layers = a_args.composition->client_z_order
+                                     .has_value() &&
+                                 a_args.composition->plan.size() == 1;
+  if (all_client_layers &&
+      hwc_->GetResMan().GetCtmHandling() == CtmHandling::kDrmOrGpu) {
+    a_args.color_matrix = identity_color_matrix_;
+  }
+
+  // CTM with offset cannot be processed by CTM prop
+  if (ctm_has_offset_ && !hwc_->GetResMan().UseColorPipeline()) {
+    a_args.color_matrix = identity_color_matrix_;
+  }
+
+  if (pipeline_->writeback_connector) {
+    if (!writeback_layer_->IsLayerUsableAsDevice()) {
+      ALOGE("Writeback layer not usable by DRM/KMS - no valid buffer set");
+      return std::nullopt;
+    }
+    a_args.writeback_fb = writeback_layer_->GetLayerData().fb;
+    a_args.writeback_release_fence = writeback_layer_->GetLayerData()
+                                         .acquire_fence;
+  }
+  return a_args;
+}
+
+std::unique_ptr<LayerToPlaneJoiningPlan>
+HwcDisplay::CreateLayerToPlaneJoiningPlan(
+    const CompositionPlanner::CompositionTypeMap &composition_types) const {
+  std::optional<uint32_t> client_z_order;
+  std::map<uint32_t, const HwcLayer *> z_map;
   std::optional<LayerData> cursor_layer = std::nullopt;
-  for (auto &[_, layer] : layers_) {
-    switch (layer.GetValidatedType()) {
-      case HwcLayer::CompositionType::kDevice:
+  for (const auto &[_, layer] : layers_) {
+    auto it = composition_types.find(&layer);
+    CompositionType type = it != composition_types.end()
+                               ? it->second
+                               : CompositionType::kInvalid;
+    switch (type) {
+      case CompositionType::kDevice:
         z_map.emplace(layer.GetZOrder(), &layer);
         break;
-      case HwcLayer::CompositionType::kCursor:
+      case CompositionType::kCursor:
         if (!cursor_layer.has_value()) {
           cursor_layer = layer.GetLayerData();
         } else {
@@ -818,33 +1251,28 @@ bool HwcDisplay::CreateComposition(AtomicCommitArgs &a_args) {
           z_map.emplace(layer.GetZOrder(), &layer);
         }
         break;
-      case HwcLayer::CompositionType::kClient:
+      case CompositionType::kClient:
         // Place it at the z_order of the lowest client layer
-        use_client_layer = true;
-        client_layer_count++;
-        client_z_order = std::min(client_z_order, layer.GetZOrder());
+        client_z_order = std::min(client_z_order.value_or(UINT32_MAX),
+                                  layer.GetZOrder());
         break;
-      case HwcLayer::CompositionType::kSolidColor:
-      case HwcLayer::CompositionType::kInvalid:
-        ALOGE("Invalid layer type: %d",
-              static_cast<int>(layer.GetValidatedType()));
+      case CompositionType::kDeviceOccluded:
+        // Occluded layers are neither client nor device composited. Since they
+        // are not visible, their absence should not have an impact on the
+        // correctness of the displayed frame.
+        break;
+      case CompositionType::kSolidColor:
+        // Skip solid color layers
+        continue;
+      case CompositionType::kInvalid:
+        ALOGE("Invalid layer type: %d", static_cast<int>(type));
         continue;
     }
   }
 
-  // CTM will be applied by the client, don't apply DRM CTM
-  if (client_layer_count == layers_.size())
-   a_args.color_matrix = identity_color_matrix_;
-  else
-    a_args.color_matrix = color_matrix_;
-
-  if (use_client_layer) {
-    z_map.emplace(client_z_order, &client_layer_);
-
-    client_layer_.PopulateLayerData();
+  if (client_z_order.has_value()) {
+    z_map.emplace(client_z_order.value(), &client_layer_);
     if (!client_layer_.IsLayerUsableAsDevice()) {
-      ALOGE_IF(!a_args.test_only,
-               "Client layer must be always usable by DRM/KMS");
       /* This may be normally triggered on validation of the first frame
        * containing CLIENT layer. At this moment client buffer is not yet
        * provided by the CLIENT.
@@ -852,7 +1280,7 @@ bool HwcDisplay::CreateComposition(AtomicCommitArgs &a_args) {
        * imported. For example when non-contiguous buffer is imported into
        * contiguous-only DRM/KMS driver.
        */
-      return false;
+      return nullptr;
     }
   }
 
@@ -861,60 +1289,62 @@ bool HwcDisplay::CreateComposition(AtomicCommitArgs &a_args) {
   std::vector<LayerData> composition_layers;
 
   // now that they're ordered by z, add them to the composition
-  for (std::pair<const uint32_t, HwcLayer *> &l : z_map) {
-    if (!l.second->IsLayerUsableAsDevice()) {
-      return false;
+  for (const auto &[_, layer] : z_map) {
+    if (!layer->IsLayerUsableAsDevice()) {
+      return nullptr;
     }
-    composition_layers.emplace_back(l.second->GetLayerData());
+    composition_layers.emplace_back(layer->GetLayerData());
+  }
+  auto composition = LayerToPlaneJoiningPlan::
+      CreateLayerToPlaneJoiningPlan(GetPipe(), std::move(composition_layers),
+                                    cursor_layer);
+  if (composition) {
+    composition->client_z_order = client_z_order;
+  }
+  return composition;
+}
+
+bool HwcDisplay::CommitStagedComposition(SharedFd &out_present_fence) {
+  ATRACE_CALL();
+
+  if (IsInHeadlessMode()) {
+    ALOGE("%s: Display is in headless mode, should never reach here", __func__);
+    return true;
   }
 
-  /* Store plan to ensure shared planes won't be stolen by other display
-   * in between of ValidateDisplay() and PresentDisplay() calls
-   */
-  current_plan_ = DrmKmsPlan::CreateDrmKmsPlan(GetPipe(),
-                                               std::move(composition_layers),
-                                               cursor_layer);
-  if (!current_plan_) {
-    ALOGE_IF(!a_args.test_only, "Failed to create DrmKmsPlan");
-    return false;
-  }
-  a_args.composition = current_plan_;
-
-  if (pipeline_->writeback_connector) {
-    writeback_layer_->PopulateLayerData();
-    if (!writeback_layer_->IsLayerUsableAsDevice()) {
-      ALOGE("Writeback layer not usable by DRM/KMS - no valid buffer set");
-      return false;
-    }
-    a_args.writeback_fb = writeback_layer_->GetLayerData().fb;
-    a_args.writeback_release_fence = writeback_layer_->GetLayerData()
-                                         .acquire_fence;
-  }
-
-  if (wa_sync_fence_before_commit_) {
-    for (auto joining : current_plan_->plan) {
-      if (!joining.layer.acquire_fence) {
-        continue;
-      }
-      constexpr int kTimeoutMs = 500;
-      const int err = sync_wait(*joining.layer.acquire_fence, kTimeoutMs);
-      ALOGE_IF(err != 0, "sync_wait(fd=%i) returned: %i (errno: %i)",
-               *joining.layer.acquire_fence, err, errno);
-    }
-  }
-
-  if (!GetPipe().atomic_state_manager->ExecuteAtomicCommit(a_args)) {
-    ALOGE_IF(!a_args.test_only, "Failed to apply the frame composition.");
+  if (!validated_composition_.has_value()) {
+    ALOGE("%s: No composition is staged. Cannot commit.", __func__);
     return false;
   }
 
-  if (!a_args.test_only) {
-    writeback_complete_fence_ = a_args.out_writeback_complete_fence;
+  auto a_args = CreateFrameUpdateCommit(validated_composition_.value());
+  // |validated_composition_| can safely be reset now. |a_args| holds its own
+  // pointer to the plan which will remain in scope until the commit is finished
+  // (successfully or not).
+  validated_composition_.reset();
+
+  if (!a_args) {
+    ALOGE("Failed to create AtomicCommitArgs for frame composition.");
+    return false;
   }
 
-  if (new_vsync_period_ns) {
-    staged_mode_config_id_.reset();
+  auto result = ExecuteAtomicCommit(*a_args);
+  if (!result) {
+    ALOGE("Failed to commit the frame composition.");
+    return false;
+  }
 
+  out_present_fence = result->present_fence;
+  ApplyCommitChanges(*a_args, *result);
+  return true;
+}
+
+void HwcDisplay::ApplyCommitChanges(const AtomicCommitArgs &a_args,
+                                    const AtomicCommitResult &result) {
+  writeback_complete_fence_ = result.writeback_complete_fence;
+  if (a_args.display_mode) {
+    // Get the vsync period before updating active_config_id.
+    uint32_t prev_vperiod_ns = GetCurrentVsyncPeriodNs();
     vsync_worker_->SetVsyncTimestampTracking(false);
     uint32_t last_vsync_ts = vsync_worker_->GetLastVsyncTimestamp();
     if (last_vsync_ts != 0) {
@@ -922,23 +1352,50 @@ bool HwcDisplay::CreateComposition(AtomicCommitArgs &a_args) {
                                                       last_vsync_ts +
                                                           prev_vperiod_ns);
     }
-    vsync_worker_->SetVsyncPeriodNs(new_vsync_period_ns.value());
+
+    // If staged_mode_config_id_ is nullopt that indicates a logic error.
+    ALOGE_IF(!staged_mode_config_id_,
+             "a_args.display_mode is set but staged_mode_config_id_ is not.");
+    // Update the active_config_id and update the vsync period for the
+    // VsyncWorker.
+    configs_.active_config_id = staged_mode_config_id_.value_or(
+        configs_.active_config_id);
+    staged_mode_config_id_.reset();
+    vsync_worker_->SetVsyncPeriodNs(a_args.display_mode->GetVSyncPeriodNs());
   }
 
-  return true;
+  if (a_args.hdcp_content_type.has_value() ||
+      a_args.content_protection.has_value()) {
+    hdcpcon_->Requested();
+  }
 }
 
-bool HwcDisplay::CtmByGpu() {
+size_t HwcDisplay::GetNumAvailablePlanes() const {
+  return pipeline_->GetUsablePlanes().first.size();
+}
+
+std::shared_ptr<BindingOwner<DrmPlane>> HwcDisplay::GetCursorPlane() const {
+  return pipeline_->GetUsablePlanes().second;
+}
+
+bool HwcDisplay::CtmByGpu() const {
   if (color_transform_is_identity_)
+    return false;
+
+  if (hwc_->GetResMan().UseColorPipeline())
     return false;
 
   if (GetPipe().crtc->Get()->GetCtmProperty() && !ctm_has_offset_)
     return false;
 
-  if (GetHwc()->GetResMan().GetCtmHandling() == CtmHandling::kDrmOrIgnore)
+  if (hwc_->GetResMan().GetCtmHandling() == CtmHandling::kDrmOrIgnore)
     return false;
 
   return true;
+}
+
+bool HwcDisplay::ForcedScalingWithGpu() const {
+  return hwc_->GetResMan().ForcedScalingWithGpu();
 }
 
 bool HwcDisplay::IsWritebackSupported() {
@@ -989,20 +1446,20 @@ SharedFd HwcDisplay::GetWritebackBufferFence() {
   return std::move(writeback_complete_fence_);
 }
 
-std::vector<HwcLayer *> HwcDisplay::GetOrderLayersByZPos() {
-  std::vector<HwcLayer *> ordered_layers;
+std::vector<const HwcLayer *> HwcDisplay::GetOrderLayersByZPos() const {
+  std::vector<const HwcLayer *> ordered_layers;
   ordered_layers.reserve(layers_.size());
 
-  for (auto &[handle, layer] : layers_) {
+  for (const auto &[handle, layer] : layers_) {
     ordered_layers.emplace_back(&layer);
   }
 
   std::sort(std::begin(ordered_layers), std::end(ordered_layers),
             [](const HwcLayer *lhs, const HwcLayer *rhs) {
               // Cursor layers should always have highest zpos.
-              if ((lhs->GetSfType() == HwcLayer::CompositionType::kCursor) !=
-                  (rhs->GetSfType() == HwcLayer::CompositionType::kCursor)) {
-                return rhs->GetSfType() == HwcLayer::CompositionType::kCursor;
+              if ((lhs->GetSfType() == CompositionType::kCursor) !=
+                  (rhs->GetSfType() == CompositionType::kCursor)) {
+                return rhs->GetSfType() == CompositionType::kCursor;
               }
 
               return lhs->GetZOrder() < rhs->GetZOrder();
@@ -1018,21 +1475,31 @@ static uint64_t ToU16ColorValue(float in) {
   return static_cast<uint64_t>(kPrimariesFixedPoint * in);
 }
 
-void HwcDisplay::SetHdrOutputMetadata(ui::Hdr type) {
+void HwcDisplay::SetHdrOutputMetadata(const ColorGamut &color_gamut,
+                                      TransferFunction transfer_function) {
   hdr_metadata_ = std::make_shared<hdr_output_metadata>();
   hdr_metadata_->metadata_type = 0;
   auto *m = &hdr_metadata_->hdmi_metadata_type1;
   m->metadata_type = 0;
 
-  switch (type) {
-    case ui::Hdr::HDR10:
-      m->eotf = 2;  // PQ
+  switch (transfer_function) {
+    case TransferFunction::kSmpte170M:
+      m->eotf = 1;
+      transfer_func_ = transfer_function;
       break;
-    case ui::Hdr::HLG:
-      m->eotf = 3;  // HLG
+    case TransferFunction::kPq:
+      m->eotf = 2;
+      transfer_func_ = transfer_function;
       break;
+    case TransferFunction::kHlg:
+      m->eotf = 3;
+      transfer_func_ = transfer_function;
+      break;
+    case TransferFunction::kUnknown:
+      [[fallthrough]];
     default:
-      ALOGW("HDR type %d is not supported.", type);
+      ALOGW("Transfer function %d is not supported.", transfer_function);
+      transfer_func_ = TransferFunction::kUnknown;
       return;
   }
 
@@ -1051,8 +1518,7 @@ void HwcDisplay::SetHdrOutputMetadata(ui::Hdr type) {
   m->min_display_mastering_luminance = static_cast<uint64_t>(hdr_luminance[2] *
                                                              10000.F);
 
-  auto gamut = ColorGamut::BT2020();
-  auto primaries = gamut.getPrimaries();
+  auto primaries = color_gamut.getPrimaries();
   m->display_primaries[0].x = ToU16ColorValue(primaries[0].x);
   m->display_primaries[0].y = ToU16ColorValue(primaries[0].y);
   m->display_primaries[1].x = ToU16ColorValue(primaries[1].x);
@@ -1060,24 +1526,16 @@ void HwcDisplay::SetHdrOutputMetadata(ui::Hdr type) {
   m->display_primaries[2].x = ToU16ColorValue(primaries[2].x);
   m->display_primaries[2].y = ToU16ColorValue(primaries[2].y);
 
-  auto whitePoint = gamut.getWhitePoint();
+  auto whitePoint = color_gamut.getWhitePoint();
   m->white_point.x = ToU16ColorValue(whitePoint.x);
   m->white_point.y = ToU16ColorValue(whitePoint.y);
-}
-
-const Backend *HwcDisplay::backend() const {
-  return backend_.get();
-}
-
-void HwcDisplay::set_backend(std::unique_ptr<Backend> backend) {
-  backend_ = std::move(backend);
 }
 
 bool HwcDisplay::NeedsClientLayerUpdate() const {
   return std::any_of(layers_.begin(), layers_.end(), [](const auto &pair) {
     const auto &layer = pair.second;
-    return layer.GetSfType() == HwcLayer::CompositionType::kClient ||
-           layer.GetValidatedType() == HwcLayer::CompositionType::kClient;
+    return layer.GetSfType() == CompositionType::kClient ||
+           layer.GetValidatedType() == CompositionType::kClient;
   });
 }
 
@@ -1088,6 +1546,10 @@ std::optional<LayerData> HwcDisplay::GetModesetLayerData(
 
   const HwcDisplayConfig *active_config = GetCurrentConfig();
   if (client_layer_.IsLayerUsableAsDevice() && active_config &&
+      // Reuse the client layer only when the CRTC is already active. After a
+      // teardown (power-off), the cached buffer may contain stale content that
+      // we do not want to rescan on modeset.
+      GetPipe().atomic_state_manager->IsActive() &&
       active_config->mode.GetRawMode().hdisplay == new_width &&
       active_config->mode.GetRawMode().vdisplay == new_height) {
     ALOGV("Use existing client_layer for config.");
@@ -1095,24 +1557,21 @@ std::optional<LayerData> HwcDisplay::GetModesetLayerData(
   }
 
   ALOGV("Allocate modeset buffer.");
-  auto modeset_buffer = GetPipe().device->CreateBufferForModeset(new_width,
-                                                                 new_height);
+  std::optional<BufferInfo>
+      modeset_buffer = GetPipe().device->CreateBufferForModeset(new_width,
+                                                                new_height);
   if (!modeset_buffer)
     return std::nullopt;
 
   auto modeset_layer = std::make_unique<HwcLayer>(this);
   modeset_layer->SetLayerProperties({
-      .slot_buffer = std::optional<HwcLayer::Buffer>({
-          .slot_id = 0,
-          .bi = modeset_buffer,
-      }),
-      .active_slot = std::optional<HwcLayer::Slot>({
-          .slot_id = 0,
+      .buffer = std::optional<HwcLayer::Buffer>({
+          .bi = modeset_buffer.value(),
+          .fb = GetPipe().importer->GetOrCreateFbId(&modeset_buffer.value()),
           .fence = {},
       }),
       .blend_mode = BufferBlendMode::kNone,
   });
-  modeset_layer->PopulateLayerData();
 
   return modeset_layer->GetLayerData();
 }
@@ -1129,9 +1588,9 @@ void HwcDisplay::SetConfigGroupsForActiveConfig() {
   for (auto &[_, config] : configs_.hwc_configs) {
     AtomicCommitArgs commit_args = CreateModesetCommit(&config,
                                                        modeset_layer_data);
-    commit_args.test_only = true;
     commit_args.seamless = true;
-    if (pipeline_->atomic_state_manager->ExecuteAtomicCommit(commit_args)) {
+    if (GetPipe().device->GetAtomicCommitSink().TestAtomicCommit(
+            {{GetPipe().atomic_state_manager.get(), commit_args}})) {
       config.group_id = active_config->group_id;
     }
   }
@@ -1139,4 +1598,151 @@ void HwcDisplay::SetConfigGroupsForActiveConfig() {
   configs_.SanitizeGroups();
 }
 
-}  // namespace android
+std::pair<uint32_t, uint32_t> HwcDisplay::GetSize() const {
+  const auto *config = GetNextConfig();
+  if (config == nullptr) {
+    return std::make_pair(0, 0);
+  }
+  return std::make_pair(config->mode.GetRawMode().hdisplay,
+                        config->mode.GetRawMode().vdisplay);
+}
+
+auto HwcDisplay::SetBrightness(float brightness) -> bool {
+  if (!HasBacklight()) {
+    return false;
+  }
+
+  if (brightness >= 0.0F && GetPipe().connector->Get()->IsInternal()) {
+    brightness_ = brightness;
+    return backlight_controller_->SetBrightness(
+        std::optional<float>(brightness));
+  }
+
+  brightness_ = kBrightnessUnset;
+  return backlight_controller_->SetBrightness(std::nullopt);
+}
+
+void HwcDisplay::LogModesOnHotplug() {
+  if (!display_mode_reporter_) {
+    return;
+  }
+
+  const HwcDisplay::DisplayType display_type = GetDisplayType();
+  if (display_type != HwcDisplay::DisplayType::kInternal &&
+      display_type != HwcDisplay::DisplayType::kExternal) {
+    return;
+  }
+
+  auto vendor = EdidWrapper::VendorProductInfo{};
+  if (edid_wrapper_ != nullptr) {
+    vendor = edid_wrapper_->GetVendorProductInfo();
+  }
+
+  using ModeAtom = DisplayHotplugConnectModeDetectedAtomReporter::Atom;
+  std::vector<ModeAtom> submitted_atoms;
+  for (const auto &[id, hwc_mode] : configs_.hwc_configs) {
+    const DrmMode &mode = hwc_mode.mode;
+    const drmModeModeInfo &raw_mode = mode.GetRawMode();
+    const bool is_preferred = (raw_mode.type & DRM_MODE_TYPE_PREFERRED) != 0;
+
+    constexpr float kMmPerInch = 25.4;
+    const auto [width_mm, height_mm] = GetDisplayBoundsMm();
+    int32_t dpi_x = -1;
+    if (width_mm > 0) {
+      dpi_x = static_cast<int32_t>(
+          lround((static_cast<float>(raw_mode.hdisplay) * kMmPerInch) /
+                 static_cast<float>(width_mm)));
+    }
+    int32_t dpi_y = dpi_x;
+    if (height_mm > 0) {
+      dpi_y = static_cast<int32_t>(
+          lround((static_cast<float>(raw_mode.vdisplay) * kMmPerInch) /
+                 static_cast<float>(height_mm)));
+    }
+
+    using AtomDisplayType = DisplayHotplugConnectModeDetectedAtomReporter::
+        DisplayType;
+    const ModeAtom atom =
+        {.display_handle = handle_,
+         .resolution_x = raw_mode.hdisplay,
+         .resolution_y = raw_mode.vdisplay,
+         .refresh_rate = static_cast<int32_t>(lround(mode.GetVRefresh())),
+         .dpi_x = dpi_x,
+         .dpi_y = dpi_y,
+         .display_type = display_type == HwcDisplay::DisplayType::kInternal
+                             ? AtomDisplayType::kInternal
+                             : AtomDisplayType::kExternal,
+         .is_preferred = is_preferred,
+         .make = vendor.make,
+         .model = vendor.model,
+         .year = vendor.year};
+
+    if (std::find(submitted_atoms.begin(), submitted_atoms.end(), atom) !=
+        submitted_atoms.end()) {
+      continue;
+    }
+
+    display_mode_reporter_->PushAtom(atom);
+    submitted_atoms.push_back(atom);
+  }
+}
+
+void HwcDisplay::LogConfigResult(bool blocking, bool success) const {
+  if (!config_result_reporter_) {
+    return;
+  }
+
+  DisplayConfigurationResultReporter::DisplayType
+      display_type = DisplayConfigurationResultReporter::DisplayType::
+          kUnspecified;
+  switch (GetDisplayType()) {
+    case HwcDisplay::DisplayType::kInternal:
+      display_type = DisplayConfigurationResultReporter::DisplayType::kInternal;
+      break;
+    case HwcDisplay::DisplayType::kExternal:
+      display_type = DisplayConfigurationResultReporter::DisplayType::kExternal;
+      break;
+    default:
+      display_type = DisplayConfigurationResultReporter::DisplayType::
+          kUnspecified;
+      break;
+  }
+
+  const DisplayConfigurationResultReporter::Atom atom{
+      .display_handle = handle_,
+      .success = success,
+      .is_seamless = !blocking,
+      .display_type = display_type,
+  };
+  config_result_reporter_->PushAtom(atom);
+}
+
+bool HwcDisplay::CursorPlaneNeedsColorPipeline(
+    const HwcLayer &cursor_layer) const {
+  if (!identity_color_matrix_) {
+    return false;
+  }
+
+  if (!hwc_->GetResMan().UseColorPipeline()) {
+    return false;
+  }
+
+  const Colorspace cursor_colorspace = cursor_layer.GetLayerData().colorspace;
+  CscCache cursor_color_map;
+  std::shared_ptr<drm_color_ctm_3x4>
+      cursor_matrix = ColorUtil::GamutAdjustIfNeeded(cursor_colorspace,
+                                                     colorspace_, color_matrix_,
+                                                     cursor_color_map);
+
+  if (!cursor_matrix) {
+    return false;
+  }
+
+  std::shared_ptr<drm_color_ctm_3x4>
+      identity_3x4 = ColorUtil::ToColorTransform3x4(identity_color_matrix_);
+
+  return (memcmp(cursor_matrix->matrix, identity_3x4->matrix,
+                 sizeof(identity_3x4->matrix)) != 0);
+}
+
+}  // namespace android::drm_hwcomposer
