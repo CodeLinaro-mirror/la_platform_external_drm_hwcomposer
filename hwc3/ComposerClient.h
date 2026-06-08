@@ -62,6 +62,7 @@
 #include <string>
 #include <vector>
 
+#include "hwc/HwcDisplay.h"
 #include "hwc/HwcLayer.h"
 
 using AidlHdcpLevels = aidl::android::hardware::drm::HdcpLevels;
@@ -225,6 +226,15 @@ class ComposerClient : public BnComposerClient {
                                      const Buffer& buffer);
   void ExecuteSetDisplayBrightness(int64_t display_handle,
                                    const DisplayBrightness& brightness);
+
+  struct DesiredConfig {
+    int64_t display_id;
+    int32_t config_id;
+    bool seamless;
+  };
+
+  hwc3::Error setActiveConfigs(
+      const std::vector<DesiredConfig>& desired_configs);
 
   ::android::drm_hwcomposer::HwcDisplay* GetDisplay(int64_t display_handle);
 
