@@ -14,6 +14,6 @@ third_party {
   identifier {
     type: "Git"
     value: "https://gitlab.freedesktop.org/drm-hwcomposer/drm-hwcomposer"
-    version: "943c9024ea39ceeb18b6c1a5dc6ec54d2591c07e"
+    version: "a4c99695b54dfa849fb4bcc10b49043978c13c93"
   }
 }
