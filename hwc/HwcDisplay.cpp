@@ -1212,7 +1212,8 @@ std::optional<AtomicCommitArgs> HwcDisplay::CreateFrameUpdateCommit(
   }
 
   // CTM with offset cannot be processed by CTM prop
-  if (ctm_has_offset_ && !hwc_->GetResMan().UseColorPipeline()) {
+  if (ctm_has_offset_ && !(hwc_->GetResMan().UseColorPipeline() ||
+                           hwc_->GetResMan().ForceCtmHandlesOffset())) {
     a_args.color_matrix = identity_color_matrix_;
   }
 
