@@ -53,12 +53,6 @@ class DisplayConfigurationResultReporterDesktop
     : public DisplayConfigurationResultReporter {
  public:
   void PushAtom(const DisplayConfigurationResultReporter::Atom& atom) override {
-    /* TODO(522296340): Reporting temporarily disabled for 4-step process to
-     * update the atom.
-     *   1. Disable reporting in ag.
-     *   2. Update the atom in arsp.
-     *   3. Cherrypick the atom changes to ag.
-     *   4. Revert the ag change from step 1 to reenable reporting.
     const char* kDeprecatedReverseDomainName = "";
     const VendorAtom vendor_atom = DesktopAtoms::
         createVendorAtom(DesktopAtoms::DISPLAY_CONFIGURATION_RESULT,
@@ -77,7 +71,6 @@ class DisplayConfigurationResultReporterDesktop
       ALOGE_IF(!ret.isOk(), "Failed to report stats: %s",
                ret.getDescription().c_str());
     }
-     */
   }
 };
 }  // namespace
