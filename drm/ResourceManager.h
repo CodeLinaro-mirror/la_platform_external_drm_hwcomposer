@@ -75,6 +75,10 @@ class ResourceManager {
     return persistent_hdr_enabled_;
   }
 
+  bool ForceCtmHandlesOffset() const {
+    return force_ctm_handles_offset_;
+  }
+
   int ForceColorMode() const {
     return force_color_mode_;
   }
@@ -103,6 +107,7 @@ class ResourceManager {
   bool scale_with_gpu_{};
   CtmHandling ctm_handling_{};
   bool color_pipeline_enabled_{};
+  bool force_ctm_handles_offset_{};
   int force_color_mode_{};
   bool persistent_hdr_enabled_{};
 

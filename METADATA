@@ -9,11 +9,11 @@ third_party {
   last_upgrade_date {
     year: 2026
     month: 6
-    day: 4
+    day: 11
   }
   identifier {
     type: "Git"
     value: "https://gitlab.freedesktop.org/drm-hwcomposer/drm-hwcomposer"
-    version: "b90b5a7fb08d7696dbf8d7677bae20291bf21a4e"
+    version: "a4c99695b54dfa849fb4bcc10b49043978c13c93"
   }
 }
