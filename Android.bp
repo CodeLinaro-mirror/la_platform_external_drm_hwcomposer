@@ -76,8 +76,6 @@ cc_defaults {
         "-DLOG_TAG=\"drmhwc\"",
     ],
 
-    cpp_std: "gnu++17",
-
     relative_install_path: "hw",
     vendor: true,
 }
@@ -102,6 +100,8 @@ filegroup {
         "compositor/GenericLayerMapperCompositionPlanner.cpp",
         "compositor/HdcpController.cpp",
         "compositor/LayerToPlaneJoiningPlan.cpp",
+        "compositor/PresentedCompositionCache.cpp",
+        "compositor/ShortCircuitor.cpp",
         "compositor/mapper/CursorLayerMapper.cpp",
         "compositor/mapper/ForceClientCompositionLayerMapper.cpp",
         "compositor/mapper/LayerCachingMapper.cpp",
@@ -309,6 +309,7 @@ cc_test_host {
         "bufferinfo/BufferInfoGetter.cpp",
         "bufferinfo/GrallocBufferCache.cpp",
         "bufferinfo/GrallocBufferCacheTest.cpp",
+        "compositor/CompositionPlanner.cpp",
         "compositor/CompositorTestUtils.cpp",
         "compositor/FlatteningController.cpp",
         "compositor/FlatteningControllerTests.cpp",
@@ -317,6 +318,9 @@ cc_test_host {
         "compositor/FrameTimeHistoryTest.cpp",
         "compositor/GenericLayerMapperCompositionPlanner.cpp",
         "compositor/GenericLayerMapperCompositionPlannerTest.cpp",
+        "compositor/PresentedCompositionCache.cpp",
+        "compositor/ShortCircuitor.cpp",
+        "compositor/ShortCircuitorTest.cpp",
         "compositor/mapper/CursorLayerMapper.cpp",
         "compositor/mapper/CursorLayerMapperTest.cpp",
         "compositor/mapper/ForceClientCompositionLayerMapper.cpp",
