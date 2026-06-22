@@ -44,6 +44,9 @@ class Properties {
   static auto MinRefreshRate() -> std::optional<int>;
   static auto ForceColorMode() -> int;
   static auto PersistentHdrEnabled() -> bool;
+  static auto ValidationShortCircuiting() -> bool;
+  static auto ShortCircuitIgnoreGeometry() -> bool;
+  static auto ShortCircuitIgnoreCtm() -> bool;
   static auto ForceCtmHandlesOffset() -> bool;
 };
 
