@@ -82,6 +82,8 @@
 #include "bufferinfo/GrallocBufferCache.h"
 #include "compositor/DisplayInfo.h"
 #include "compositor/LayerData.h"
+#include "drm/AtomicStateManager.h"
+#include "drm/DrmAtomicStateManager.h"
 #include "drm/DrmDevice.h"
 #include "drm/DrmDisplayPipeline.h"
 #include "drm/DrmFbImporter.h"
@@ -915,6 +917,33 @@ ndk::ScopedAStatus ComposerClient::executeCommands(
   const std::unique_lock lock(hwc_->GetResMan().GetMainLock());
   DEBUG_FUNC();
   cmd_result_writer_ = std::make_unique<CommandResultWriter>(results);
+  bool is_multi_display_modeset = false;
+  std::vector<DesiredConfig> desiredConfigs;
+  for (const auto& cmd : commands) {
+    if (!cmd.activeConfig) {
+      // One or more of the commands is not a modeset.
+      desiredConfigs.clear();
+      break;
+    }
+    if (cmd.brightness || cmd.colorTransformMatrix || cmd.layers.size() != 0 ||
+        cmd.clientTarget || cmd.virtualDisplayOutputBuffer) {
+      // One or more of the commands has non-modeset payload.
+      desiredConfigs.clear();
+      break;
+    }
+    desiredConfigs.push_back({cmd.display, cmd.activeConfig->configId,
+                              cmd.activeConfig->seamlessRequired});
+  }
+  if (!desiredConfigs.empty()) {
+    auto result = setActiveConfigs(desiredConfigs);
+    if (result != hwc3::Error::kNone) {
+      for (const auto& cmd : commands) {
+        cmd_result_writer_->AddError(result);
+        cmd_result_writer_->IncrementCommand();
+      }
+    }
+    return ndk::ScopedAStatus::ok();
+  }
   for (const auto& cmd : commands) {
     ExecuteDisplayCommand(cmd);
     cmd_result_writer_->IncrementCommand();
@@ -1404,6 +1433,51 @@ ndk::ScopedAStatus ComposerClient::setActiveConfigWithConstraints(
     case HwcDisplay::ConfigError::kNone:
       return ndk::ScopedAStatus::ok();
   }
+}
+
+hwc3::Error ComposerClient::setActiveConfigs(
+    const std::vector<DesiredConfig>& desired_configs) {
+  DEBUG_FUNC();
+
+  if (desired_configs.empty()) {
+    return hwc3::Error::kBadConfig;
+  }
+  const std::unique_lock lock(hwc_->GetResMan().GetMainLock());
+  std::vector<std::pair<::android::drm_hwcomposer::AtomicStateManager*,
+                        ::android::drm_hwcomposer::AtomicCommitArgs>>
+      commit_args;
+
+  HwcDisplay* first_display;
+
+  for (const auto& desired_config : desired_configs) {
+    int64_t display_id = desired_config.display_id;
+    int32_t config = desired_config.config_id;
+
+    HwcDisplay* display = GetDisplay(display_id);
+    if (display == nullptr) {
+      return hwc3::Error::kBadDisplay;
+    }
+
+    auto display_args = display->CreateModesetCommit(config);
+    if (!display_args) {
+      return hwc3::Error::kBadConfig;
+    }
+    display_args->seamless = desired_config.seamless;
+    commit_args.push_back(
+        {display->GetPipe().atomic_state_manager.get(), *display_args});
+    if (!first_display) {
+      first_display = display;
+    }
+  }
+  auto& atomic_commit_sink = first_display->GetPipe()
+                                 .device->GetAtomicCommitSink();
+
+  auto results = atomic_commit_sink.ExecuteAtomicCommit(commit_args);
+  if (results.empty()) {
+    ALOGE("Invalid desired modes");
+    return hwc3::Error::kConfigFailed;
+  }
+  return hwc3::Error::kNone;
 }
 
 ndk::ScopedAStatus ComposerClient::setBootDisplayConfig(
