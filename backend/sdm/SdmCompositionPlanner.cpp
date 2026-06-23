@@ -83,7 +83,7 @@ SdmCompositionPlanner::~SdmCompositionPlanner() {
 }
 
 auto SdmCompositionPlanner::ValidateDisplay(const ICompositorDisplay* display)
-    -> ValidatedComposition {
+    -> ValidationResult {
   // Create/destroy new/old layers and update the layer properties for each
   // layer.
   UpdateLayerMapping(*display);
@@ -243,13 +243,14 @@ auto SdmCompositionPlanner::ValidateDisplay(const ICompositorDisplay* display)
   }
 
   // TODO: Plumb the validation and flattening stats.
-  return ValidatedComposition{
+  return {.composition = ValidatedComposition{
       .composition_types = composition_type_map,
       .punch_out_layers = punch_out_layers,
       .composition_plan = composition_plan,
       .flatten_reason = FlattenReason::kNone,
       .cursor_plane_validated = std::nullopt,
-  };
+  },
+  .short_circuited = false};
 }
 
 void SdmCompositionPlanner::UpdateLayerMapping(
