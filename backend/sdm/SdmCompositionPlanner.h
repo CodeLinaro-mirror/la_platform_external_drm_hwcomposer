@@ -43,7 +43,7 @@ class SdmCompositionPlanner : public CompositionPlanner {
   ~SdmCompositionPlanner() override;
 
   auto ValidateDisplay(const ICompositorDisplay* display)
-      -> ValidatedComposition override;
+      -> ValidationResult override;
 
  private:
   using SDMLayerId = int64_t;
