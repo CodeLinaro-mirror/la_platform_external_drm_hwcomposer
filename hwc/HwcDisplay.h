@@ -322,8 +322,6 @@ class HwcDisplay : public ICompositorDisplay {
   // Enable or disable the display.
   HwcDisplay::Error SetPowerMode(PowerMode mode);
 
-  std::optional<AtomicCommitArgs> CreateModesetCommit(ConfigId config);
-
  private:
   bool IsDozeSupported() const;
   bool IsDozeSuspendSupported() const;

@@ -585,6 +585,19 @@ std::unique_ptr<AtomicCommitSink> SdmBackend::CreateAtomicCommitSink() {
   return std::make_unique<SdmAtomicCommitSink>();
 }
 
+std::optional<std::string> SdmBackend::Dump() {
+  uint32_t out_size = 0;
+  std::string out_dump;
+  sideband_intf_->Dump(&out_size, nullptr);
+  if (out_size == 0) {
+    return std::nullopt;
+  }
+  out_dump.resize(out_size + 1);
+  sideband_intf_->Dump(&out_size, out_dump.data());
+  out_dump.resize(out_size);
+  return out_dump;
+}
+
 std::unique_ptr<BufferInfoGetter> SdmBackend::CreateBufferInfoGetter() {
   return std::make_unique<SnapAllocBufferInfoGetter>();
 }
