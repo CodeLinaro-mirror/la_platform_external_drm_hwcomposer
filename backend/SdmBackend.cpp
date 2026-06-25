@@ -43,6 +43,7 @@
 #include "bufferinfo/GrallocBufferHandle.h"
 #include "compositor/CompositionPlanner.h"
 #include "compositor/LayerToPlaneJoiningPlan.h"
+#include "drm/CommitStatus.h"
 #include "drm/DrmAtomicStateManager.h"
 #include "drm/DrmConnector.h"
 #include "drm/DrmCrtc.h"
@@ -312,14 +313,14 @@ class SdmAtomicCommitSink : public AtomicCommitSink {
   SdmAtomicCommitSink() = default;
   ~SdmAtomicCommitSink() override = default;
 
-  bool TestAtomicCommit(
+  CommitStatus TestAtomicCommit(
       const std::vector<std::pair<AtomicStateManager*, AtomicCommitArgs>>& args)
       const override {
     ALOGE("SdmAtomicCommitSink::TestAtomicCommit: test_only not supported.");
-    return false;
+    return CommitStatus::InternalFailure();
   }
 
-  std::vector<std::pair<AtomicStateManager*, AtomicCommitResult>>
+  CommitStatusOr<std::vector<std::pair<AtomicStateManager*, AtomicCommitResult>>>
   ExecuteAtomicCommit(
       const std::vector<std::pair<AtomicStateManager*, AtomicCommitArgs>>& args)
       override {
@@ -331,11 +332,15 @@ class SdmAtomicCommitSink : public AtomicCommitSink {
       auto result = sdm_atomic_state_manager->ExecuteAtomicCommit(commit_args);
       if (!result.has_value()) {
         ALOGE("Failed to execute commit");
-        continue;
+        return CommitStatusOr<
+            std::vector<std::pair<AtomicStateManager*, AtomicCommitResult>>>(
+            CommitStatus::InternalFailure());
       }
       results.emplace_back(state_manager, result.value());
     }
-    return results;
+    return CommitStatusOr<
+        std::vector<std::pair<AtomicStateManager*, AtomicCommitResult>>>(
+        results);
   }
 };
 
