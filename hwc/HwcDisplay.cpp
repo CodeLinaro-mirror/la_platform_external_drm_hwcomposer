@@ -221,6 +221,11 @@ void HwcDisplay::SetHdrHeadroom() {
 }
 
 void HwcDisplay::SetOutputType(OutputType hdr_output_type) {
+  if (IsInHeadlessMode() ||
+      !GetPipe().connector->Get()->GetHdrOutputMetadataProperty()) {
+    return;
+  }
+
   switch (hdr_output_type) {
     case OutputType::kHdr10: {
       SetHdrHeadroom();
@@ -942,9 +947,14 @@ auto HwcDisplay::GetColorModes() -> std::vector<ColorMode> {
                 modes.end());
   }
 
-  if (modes.empty()) {
-    modes.emplace_back(ColorMode::kNative);
+  if (!GetPipe().connector->Get()->GetColorspaceProperty()) {
+    return {ColorMode::kNative};
   }
+
+  if (modes.empty()) {
+    return {ColorMode::kNative};
+  }
+
   return modes;
 }
 
