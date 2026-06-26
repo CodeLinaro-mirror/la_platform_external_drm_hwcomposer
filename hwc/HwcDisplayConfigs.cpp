@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
 #include "drm/DrmConnector.h"
 #include "drm/DrmMode.h"
@@ -109,12 +110,10 @@ bool HwcDisplayConfigs::Init(DrmConnector &connector) {
   mm_width = connector.GetMmWidth();
   mm_height = connector.GetMmHeight();
 
-  // Order determines preferred output type
-  // TODO(498675364): Disable HDR output types until internal panel brightness
-  // adjustment is supported
   bool enable_hdr = Properties::UseColorPipeline() &&
                     (connector.IsExternal() ||
                      Properties::PersistentHdrEnabled());
+  // Order determines preferred output type
   const std::vector<OutputType>
       hwc_supported_output_types = enable_hdr
                                        ? std::vector<
@@ -123,7 +122,9 @@ bool HwcDisplayConfigs::Init(DrmConnector &connector) {
                                        : std::vector<OutputType>{
                                              OutputType::kSdr};
 
+  ConfigId first_config_id = next_config_id;
   uint32_t next_group_id = 1;
+
   for (const auto &output_type : hwc_supported_output_types) {
     for (const auto &mode : connector.GetModes()) {
       bool disabled = false;
