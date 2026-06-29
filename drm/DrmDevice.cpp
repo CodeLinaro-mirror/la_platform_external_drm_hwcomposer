@@ -147,6 +147,11 @@ auto DrmDevice::Init(const char *path) -> int {
       ALOGE("DRM/KMS master access required");
       return -EACCES;
     }
+  } else {
+    if (drmIsMaster(*GetFd()) != 0) {
+      ALOGI("Dropping drm master (avoid master property is set)");
+      drmDropMaster(*GetFd());
+    }
   }
 
   external_displays_enabled_ = Properties::EnableExternalDisplays();

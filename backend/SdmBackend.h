@@ -18,7 +18,7 @@
 
 #include <memory>
 
-#include "backend/BackendManager.h"
+#include "backend/Backend.h"
 #include "drm/DrmDisplayPipeline.h"
 
 namespace sdm {
@@ -43,19 +43,17 @@ class SdmIdMapper;
 
 // SdmBackend interfaces with Qualcomm's SDM library to implement a
 // drm_hwcomposer Backend.
-class SdmBackend : public BackendManager::Backend {
+class SdmBackend : public Backend {
  public:
-  SdmBackend();
+  explicit SdmBackend(DrmDevice& drm);
   virtual ~SdmBackend();
   std::unique_ptr<DrmDisplayPipeline> CreatePipeline(
       DrmConnector& connector) override;
   std::unique_ptr<BufferInfoGetter> CreateBufferInfoGetter() override;
-
-  bool Init() override;
-
   std::unique_ptr<AtomicCommitSink> CreateAtomicCommitSink() override;
-
   std::optional<std::string> Dump() override;
+
+  bool Init();
 
  private:
   using SdmDisplayId = uint64_t;
@@ -66,25 +64,23 @@ class SdmBackend : public BackendManager::Backend {
 
   // Interfaces used to interact with SDM. These are created by SDM and returned
   // to the SdmBackend.
-  std::shared_ptr<sdm::SDMDisplayLifeCycleIntf> life_cycle_intf_;
-  std::shared_ptr<sdm::SDMDisplayLayerBuilderIntf> layer_builder_intf_;
-  std::shared_ptr<sdm::SDMDisplayCapsIntf> display_caps_intf_;
-  std::shared_ptr<sdm::SDMDisplayDrawCycleIntf> draw_cycle_intf_;
-  std::shared_ptr<sdm::SDMDisplaySettingsIntf> settings_intf_;
-  std::shared_ptr<sdm::SDMDisplaySideBandIntf> sideband_intf_;
+  static std::shared_ptr<sdm::SDMDisplayLifeCycleIntf> life_cycle_intf_;
+  static std::shared_ptr<sdm::SDMDisplayLayerBuilderIntf> layer_builder_intf_;
+  static std::shared_ptr<sdm::SDMDisplayCapsIntf> display_caps_intf_;
+  static std::shared_ptr<sdm::SDMDisplayDrawCycleIntf> draw_cycle_intf_;
+  static std::shared_ptr<sdm::SDMDisplaySettingsIntf> settings_intf_;
+  static std::shared_ptr<sdm::SDMDisplaySideBandIntf> sideband_intf_;
 
   // Interfaces that need to be implemented by us and passed to SDM. These are
   // created by the SdmBackend and passed to different SDM interfaces as needed.
-  std::unique_ptr<sdm::HWCBufferAllocator> buffer_allocator_;
-  std::unique_ptr<sdm::HWCSocketHandler> socket_handler_;
-  std::unique_ptr<sdm::DebugCallbackIntf> debug_callback_;
-  std::unique_ptr<sdm::SDMCompositorCbIntf> callback_interface_;
-  std::unique_ptr<sdm::SDMSideBandCompositorCbIntf> sideband_callbacks_;
+  static std::unique_ptr<sdm::HWCBufferAllocator> buffer_allocator_;
+  static std::unique_ptr<sdm::HWCSocketHandler> socket_handler_;
+  static std::unique_ptr<sdm::DebugCallbackIntf> debug_callback_;
+  static std::unique_ptr<sdm::SDMCompositorCbIntf> callback_interface_;
+  static std::unique_ptr<sdm::SDMSideBandCompositorCbIntf> sideband_callbacks_;
 
-  std::unique_ptr<SdmIdMapper> id_mapper_;
-  bool initialized_{false};
-
-  static SdmBackend instance;
+  static std::unique_ptr<SdmIdMapper> id_mapper_;
+  static bool initialized_;
 };
 
 }  // namespace drm_hwcomposer
