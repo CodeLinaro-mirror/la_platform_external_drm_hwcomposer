@@ -325,6 +325,13 @@ class HwcDisplay : public ICompositorDisplay {
   // Enable or disable the display.
   HwcDisplay::Error SetPowerMode(PowerMode mode);
 
+  std::optional<AtomicCommitArgs> CreateModesetCommit(ConfigId config);
+
+  // Update HwcDisplay state tracking to reflect what was committed in |a_args|.
+  // This should be called after a successful commit.
+  void ApplyCommitChanges(const AtomicCommitArgs &a_args,
+                          const AtomicCommitResult &result);
+
  private:
   bool IsDozeSupported() const;
   bool IsDozeSuspendSupported() const;
@@ -351,11 +358,6 @@ class HwcDisplay : public ICompositorDisplay {
       const CompositionPlanner::CompositionTypeMap &composition_types) const;
 
   CommitStatus CommitStagedComposition(SharedFd &out_present_fence);
-
-  // Update HwcDisplay state tracking to reflect what was committed in |a_args|.
-  // This should be called after a successful commit.
-  void ApplyCommitChanges(const AtomicCommitArgs &a_args,
-                          const AtomicCommitResult &result);
 
   AtomicCommitArgs CreateModesetCommit(
       const HwcDisplayConfig *config,
