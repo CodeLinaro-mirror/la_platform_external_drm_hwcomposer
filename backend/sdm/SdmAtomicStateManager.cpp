@@ -18,6 +18,7 @@
 
 #include "backend/sdm/SdmAtomicStateManager.h"
 
+#include <cmath>
 #include <optional>
 
 #include "backend/sdm/SnapAllocHandle.h"
@@ -69,6 +70,7 @@ SdmAtomicStateManager::SdmAtomicStateManager(
       draw_cycle_intf_(draw_cycle_intf),
       settings_intf_(settings_intf) {
   InitColorModes();
+  InitDisplayConfigs();
 
   // Disable SDM idle timeout mechanism. drmhwc has an idle timeout already,
   // and the SDM one seems to result in jank.
@@ -124,6 +126,64 @@ std::vector<int32_t> SdmAtomicStateManager::GetSdmColorModes() const {
   return sdm_color_modes;
 }
 
+void SdmAtomicStateManager::InitDisplayConfigs() {
+  auto error = settings_intf_->GetAllDisplayAttributes(sdm_display_id_,
+                                                       &sdm_configs_);
+  if (error != sdm::kErrorNone || sdm_configs_.empty()) {
+    ALOGE("Failed to get display attributes from SDM: %s",
+          ErrorToString(error).c_str());
+  }
+}
+
+std::optional<uint32_t> SdmAtomicStateManager::GetSdmConfigId(
+    const DrmMode& mode) const {
+  uint32_t drm_width = mode.GetRawMode().hdisplay;
+  uint32_t drm_height = mode.GetRawMode().vdisplay;
+  int64_t drm_vsync = mode.GetVSyncPeriodNs();
+
+  // 10 microseconds tolerance for vsync period
+  const int64_t kVsyncToleranceNs = 10000;
+
+  std::optional<uint32_t> matched_config_idx;
+  int match_count = 0;
+
+  for (const auto& [config_idx, sdm_config] : sdm_configs_) {
+    uint32_t sdm_width = sdm_config.x_pixels;
+    uint32_t sdm_height = sdm_config.y_pixels;
+    int64_t sdm_vsync = sdm_config.vsync_period_ns;
+
+    if (drm_width == sdm_width && drm_height == sdm_height &&
+        std::abs(drm_vsync - sdm_vsync) < kVsyncToleranceNs) {
+      if (!matched_config_idx.has_value()) {
+        matched_config_idx = config_idx;
+      }
+      match_count++;
+    }
+  }
+
+  if (match_count > 1) {
+    ALOGW("Multiple SDM configs match DRM mode %s (vsync %" PRId64
+          "ns). Using first match %u.",
+          mode.GetName().c_str(), drm_vsync, *matched_config_idx);
+  }
+
+  return matched_config_idx;
+}
+
+std::vector<DrmMode> SdmAtomicStateManager::FilterModes(
+    const std::vector<DrmMode>& modes) const {
+  std::vector<DrmMode> supported_modes;
+  for (const auto& drm_mode : modes) {
+    auto config_id = GetSdmConfigId(drm_mode);
+    if (config_id.has_value()) {
+      supported_modes.push_back(drm_mode);
+      ALOGI("DRM Mode %s is supported (mapped to SDM Config %u)",
+            drm_mode.GetName().c_str(), *config_id);
+    }
+  }
+  return supported_modes;
+}
+
 std::unique_ptr<AtomicRequest> SdmAtomicStateManager::GetAtomicModeReqForArgs(
     AtomicCommitArgs& args) {
   ALOGE("GetAtomicModeReqForArgs not implemented for SdmAtomicStateManager");
@@ -133,6 +193,26 @@ std::unique_ptr<AtomicRequest> SdmAtomicStateManager::GetAtomicModeReqForArgs(
 std::optional<AtomicCommitResult> SdmAtomicStateManager::ExecuteAtomicCommit(
     AtomicCommitArgs& args) {
   AtomicCommitResult result = {};
+  if (args.display_mode) {
+    auto sdm_config_idx = GetSdmConfigId(*args.display_mode);
+    if (sdm_config_idx.has_value()) {
+      ALOGI("Setting active SDM config %u for mode %s", *sdm_config_idx,
+            args.display_mode->GetName().c_str());
+      auto display_error = draw_cycle_intf_
+                               ->SetActiveConfigIndex(sdm_display_id_,
+                                                      *sdm_config_idx);
+      if (display_error != sdm::kErrorNone) {
+        ALOGE("SetActiveConfigIndex failed: %s",
+              ErrorToString(display_error).c_str());
+        return std::nullopt;
+      }
+    } else {
+      ALOGE("Failed to find SDM config for DRM mode %s (vsync %d ns)",
+            args.display_mode->GetName().c_str(),
+            args.display_mode->GetVSyncPeriodNs());
+      return std::nullopt;
+    }
+  }
   if (args.power_mode) {
     auto new_power_mode = ToSdmPowerMode(*args.power_mode);
     ALOGW_IF(!new_power_mode.has_value(), "Unsupported power_mode: %d",

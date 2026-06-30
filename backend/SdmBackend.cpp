@@ -124,8 +124,13 @@ class SdmDisplayCapabilities : public BackendDisplayCapabilities {
       : state_manager_(state_manager) {
   }
 
-  std::optional<std::vector<ColorMode>> GetColorModeOverrides() const {
+  std::optional<std::vector<ColorMode>> GetColorModeOverrides() const override {
     return state_manager_->GetColorModes();
+  }
+
+  std::vector<DrmMode> FilterModes(
+      const std::vector<DrmMode>& modes) const override {
+    return state_manager_->FilterModes(modes);
   }
 
  private:
