@@ -1066,7 +1066,7 @@ auto HwcDisplay::StopHdcp() -> bool {
 }
 
 std::optional<AtomicCommitArgs> HwcDisplay::CreateModesetCommit(
-    ConfigId configId, bool is_seamless) {
+    ConfigId configId) {
   ALOGW_IF(staged_mode_config_id_, "overriding staged_mode_config_id_");
   staged_mode_config_id_ = configId;
   const auto *config = GetConfig(configId);
@@ -1074,10 +1074,7 @@ std::optional<AtomicCommitArgs> HwcDisplay::CreateModesetCommit(
     ALOGE("Could not find active mode for %u", configId);
     return std::nullopt;
   }
-  std::optional<LayerData> modeset_layer_data = is_seamless
-                                                    ? std::nullopt
-                                                    : GetModesetLayerData(
-                                                          config);
+  std::optional<LayerData> modeset_layer_data = GetModesetLayerData(config);
   return CreateModesetCommit(config, modeset_layer_data);
 }
 
@@ -1100,14 +1097,15 @@ AtomicCommitArgs HwcDisplay::CreateModesetCommit(
     composition_layers.emplace_back(modeset_layer.value());
   }
 
-  if (!composition_layers.empty()) {
-    args.composition = LayerToPlaneJoiningPlan::
-        CreateLayerToPlaneJoiningPlan(GetPipe(), std::move(composition_layers));
-    ALOGW_IF(!args.composition, "No composition for blocking modeset");
+  if (composition_layers.empty()) {
+    ALOGW("Attempting to create a modeset commit without a layer.");
   }
 
   args.display_mode = config->mode;
   args.power_mode = PowerMode::kOn;
+  args.composition = LayerToPlaneJoiningPlan::
+      CreateLayerToPlaneJoiningPlan(GetPipe(), std::move(composition_layers));
+  ALOGW_IF(!args.composition, "No composition for blocking modeset");
 
   return args;
 }

@@ -1460,8 +1460,7 @@ hwc3::Error ComposerClient::setActiveConfigs(
       return hwc3::Error::kBadDisplay;
     }
 
-    auto display_args = display->CreateModesetCommit(config,
-                                                     desired_config.seamless);
+    auto display_args = display->CreateModesetCommit(config);
     if (!display_args) {
       return hwc3::Error::kBadConfig;
     }
