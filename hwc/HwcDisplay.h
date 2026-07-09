@@ -329,8 +329,7 @@ class HwcDisplay : public ICompositorDisplay {
   // Enable or disable the display.
   HwcDisplay::Error SetPowerMode(PowerMode mode);
 
-  std::optional<AtomicCommitArgs> CreateModesetCommit(ConfigId config,
-                                                      bool is_seamless);
+  std::optional<AtomicCommitArgs> CreateModesetCommit(ConfigId config);
 
   // Update HwcDisplay state tracking to reflect what was committed in |a_args|.
   // This should be called after a successful commit.
