@@ -342,6 +342,10 @@ class HwcDisplay : public ICompositorDisplay {
   bool IsDozeSuspendSupported() const;
   bool IsSuspendSupported() const;
 
+  void InitUseColorPipeline();
+  void InitWcgSupported();
+  void InitHdrSupported();
+
   // Before CreateFrameUpdateCommit() can be called, it must be ensured that
   // the composition's internal states are up to date and ready to create an
   // AtomicCommitArgs.
@@ -403,7 +407,9 @@ class HwcDisplay : public ICompositorDisplay {
   void LogConfigResult(const AtomicCommitArgs &args, bool success,
                        int64_t duration_ns) const;
 
+  HwcDisplayConfigsGenerator configs_generator_;
   HwcDisplayConfigs configs_;
+  ConfigId active_config_id_ = 0;
 
   DrmHwc *const hwc_;
 
