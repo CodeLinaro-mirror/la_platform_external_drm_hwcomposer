@@ -329,8 +329,7 @@ class HwcDisplay : public ICompositorDisplay {
   // Enable or disable the display.
   HwcDisplay::Error SetPowerMode(PowerMode mode);
 
-  std::optional<AtomicCommitArgs> CreateModesetCommit(ConfigId config,
-                                                      bool is_seamless);
+  std::optional<AtomicCommitArgs> CreateModesetCommit(ConfigId config);
 
   // Update HwcDisplay state tracking to reflect what was committed in |a_args|.
   // This should be called after a successful commit.
@@ -341,6 +340,10 @@ class HwcDisplay : public ICompositorDisplay {
   bool IsDozeSupported() const;
   bool IsDozeSuspendSupported() const;
   bool IsSuspendSupported() const;
+
+  void InitUseColorPipeline();
+  void InitWcgSupported();
+  void InitHdrSupported();
 
   // Before CreateFrameUpdateCommit() can be called, it must be ensured that
   // the composition's internal states are up to date and ready to create an
@@ -403,7 +406,9 @@ class HwcDisplay : public ICompositorDisplay {
   void LogConfigResult(const AtomicCommitArgs &args, bool success,
                        int64_t duration_ns) const;
 
+  HwcDisplayConfigsGenerator configs_generator_;
   HwcDisplayConfigs configs_;
+  ConfigId active_config_id_ = 0;
 
   DrmHwc *const hwc_;
 
