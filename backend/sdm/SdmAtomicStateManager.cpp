@@ -133,6 +133,14 @@ void SdmAtomicStateManager::InitDisplayConfigs() {
     ALOGE("Failed to get display attributes from SDM: %s",
           ErrorToString(error).c_str());
   }
+
+  uint32_t active_config_id = 0;
+  error = settings_intf_->GetActiveConfig(sdm_display_id_, &active_config_id);
+  if (error == sdm::kErrorNone) {
+    active_sdm_config_id_ = active_config_id;
+  } else {
+    ALOGE("Failed to get active config: %s", ErrorToString(error).c_str());
+  }
 }
 
 std::optional<uint32_t> SdmAtomicStateManager::GetSdmConfigId(
@@ -206,6 +214,7 @@ std::optional<AtomicCommitResult> SdmAtomicStateManager::ExecuteAtomicCommit(
               ErrorToString(display_error).c_str());
         return std::nullopt;
       }
+      active_sdm_config_id_ = *sdm_config_idx;
     } else {
       ALOGE("Failed to find SDM config for DRM mode %s (vsync %d ns)",
             args.display_mode->GetName().c_str(),
@@ -325,6 +334,46 @@ bool SdmAtomicStateManager::UpdateClientTarget(
   ALOGE_IF(display_error != sdm::kErrorNone, "SetClientTarget failed: %s",
            ErrorToString(display_error).c_str());
   return display_error == sdm::kErrorNone;
+}
+
+bool SdmAtomicStateManager::IsSeamlessConfigChange(const DrmMode& mode) const {
+  if (!active_sdm_config_id_.has_value()) {
+    ALOGW("IsSeamlessConfigChange: no active config cached");
+    return false;
+  }
+  auto target_config_idx = GetSdmConfigId(mode);
+  if (!target_config_idx.has_value()) {
+    ALOGW("IsSeamlessConfigChange: target mode not mapped to SDM config");
+    return false;
+  }
+
+  if (*target_config_idx == *active_sdm_config_id_) {
+    ALOGD("IsSeamlessConfigChange: same config %u", *target_config_idx);
+    return true;
+  }
+
+  auto current_config_it = sdm_configs_.find(*active_sdm_config_id_);
+  auto target_config_it = sdm_configs_.find(*target_config_idx);
+
+  if (current_config_it == sdm_configs_.end() ||
+      target_config_it == sdm_configs_.end()) {
+    ALOGW("IsSeamlessConfigChange: config info not found for %u or %u",
+          *active_sdm_config_id_, *target_config_idx);
+    return false;
+  }
+
+  int current_group = settings_intf_->GetDisplayConfigGroup(
+      sdm_display_id_, current_config_it->second);
+  int target_group = settings_intf_->GetDisplayConfigGroup(
+      sdm_display_id_, target_config_it->second);
+
+  bool seamless = (current_group == target_group) && (current_group != -1);
+  ALOGI(
+      "IsSeamlessConfigChange: current %u (group %d), target %u (group %d), "
+      "seamless: %d",
+      *active_sdm_config_id_, current_group, *target_config_idx, target_group,
+      seamless);
+  return seamless;
 }
 
 }  // namespace android::drm_hwcomposer
