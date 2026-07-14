@@ -62,6 +62,8 @@ class SdmAtomicStateManager : public AtomicStateManager {
   // Filters DRM modes to ensure they map to an SDM config id.
   std::vector<DrmMode> FilterModes(const std::vector<DrmMode>& modes) const;
 
+  bool IsSeamlessConfigChange(const DrmMode& mode) const;
+
  private:
   // If the LayerToPlaneJoiningPlan has a client target, update the client
   // target in SDM.
@@ -84,6 +86,7 @@ class SdmAtomicStateManager : public AtomicStateManager {
   std::map<Colorspace, ColorMode> colorspace_map_;
   sdm::SDMPowerMode power_mode_ = sdm::SDMPowerMode::POWER_MODE_OFF;
   std::map<uint32_t, sdm::DisplayConfigVariableInfo> sdm_configs_;
+  std::optional<uint32_t> active_sdm_config_id_;
 };
 
 }  // namespace android::drm_hwcomposer
