@@ -17,11 +17,14 @@
 #pragma once
 
 #include <cinttypes>
+#include <map>
+
+#include <core/display_interface.h>
+#include <core/sdm_types.h>
 
 #include "backend/BackendDisplayCapabilities.h"
 #include "drm/DrmAtomicCommitSink.h"
-
-#include <core/sdm_types.h>
+#include "drm/DrmMode.h"
 
 namespace sdm {
 class SDMDisplayDrawCycleIntf;
@@ -56,6 +59,11 @@ class SdmAtomicStateManager : public AtomicStateManager {
   // Returns the ColorModes that this SDM display supports.
   std::vector<ColorMode> GetColorModes() const;
 
+  // Filters DRM modes to ensure they map to an SDM config id.
+  std::vector<DrmMode> FilterModes(const std::vector<DrmMode>& modes) const;
+
+  bool IsSeamlessConfigChange(const DrmMode& mode) const;
+
  private:
   // If the LayerToPlaneJoiningPlan has a client target, update the client
   // target in SDM.
@@ -67,6 +75,9 @@ class SdmAtomicStateManager : public AtomicStateManager {
   // Get the supported color modes from the SDMDisplaySettingsIntf.
   std::vector<int32_t> GetSdmColorModes() const;
 
+  void InitDisplayConfigs();
+  std::optional<uint32_t> GetSdmConfigId(const DrmMode& mode) const;
+
   uint64_t sdm_display_id_;
   sdm::SDMDisplayLifeCycleIntf* lifecycle_intf_;
   sdm::SDMDisplayDrawCycleIntf* draw_cycle_intf_;
@@ -74,6 +85,8 @@ class SdmAtomicStateManager : public AtomicStateManager {
   std::vector<ColorMode> color_modes_;
   std::map<Colorspace, ColorMode> colorspace_map_;
   sdm::SDMPowerMode power_mode_ = sdm::SDMPowerMode::POWER_MODE_OFF;
+  std::map<uint32_t, sdm::DisplayConfigVariableInfo> sdm_configs_;
+  std::optional<uint32_t> active_sdm_config_id_;
 };
 
 }  // namespace android::drm_hwcomposer

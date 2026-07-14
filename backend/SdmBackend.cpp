@@ -124,8 +124,13 @@ class SdmDisplayCapabilities : public BackendDisplayCapabilities {
       : state_manager_(state_manager) {
   }
 
-  std::optional<std::vector<ColorMode>> GetColorModeOverrides() const {
+  std::optional<std::vector<ColorMode>> GetColorModeOverrides() const override {
     return state_manager_->GetColorModes();
+  }
+
+  std::vector<DrmMode> FilterModes(
+      const std::vector<DrmMode>& modes) const override {
+    return state_manager_->FilterModes(modes);
   }
 
  private:
@@ -316,7 +321,32 @@ class SdmAtomicCommitSink : public AtomicCommitSink {
   CommitStatus TestAtomicCommit(
       const std::vector<std::pair<AtomicStateManager*, AtomicCommitArgs>>& args)
       const override {
-    ALOGE("SdmAtomicCommitSink::TestAtomicCommit: test_only not supported.");
+    if (args.size() > 1) {
+      ALOGW("Multi-display test commit not supported");
+      return CommitStatus::InternalFailure();
+    }
+    if (args.empty()) {
+      return CommitStatus::Success();
+    }
+
+    auto [state_manager, commit_args] = args[0];
+
+    // Since we can't make a full atomic test commit for the SDM backend yet,
+    // try to identify when drm_hwcomposer is probing for seamless config
+    // changes.
+    if (commit_args.display_mode.has_value() && commit_args.seamless) {
+      auto sdm_atomic_state_manager = static_cast<SdmAtomicStateManager*>(
+          state_manager);
+      if (sdm_atomic_state_manager->IsSeamlessConfigChange(
+              *commit_args.display_mode)) {
+        return CommitStatus::Success();
+      }
+      return CommitStatus::InternalFailure();
+    }
+
+    ALOGE(
+        "SdmAtomicCommitSink::TestAtomicCommit: only seamless config change "
+        "test is supported.");
     return CommitStatus::InternalFailure();
   }
 

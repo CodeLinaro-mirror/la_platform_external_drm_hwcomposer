@@ -980,6 +980,10 @@ auto HwcDisplay::GetColorModes() -> std::vector<ColorMode> {
     }
   }
 
+  if (!hwc_->GetResMan().UseColorPipeline()) {
+    return {ColorMode::kNative};
+  }
+
   std::vector<ColorMode> modes;
   GetEdid()->GetColorModes(modes);
 
