@@ -83,7 +83,7 @@ class SdmAtomicStateManager : public AtomicStateManager {
   sdm::SDMDisplayDrawCycleIntf* draw_cycle_intf_;
   sdm::SDMDisplaySettingsIntf* settings_intf_;
   std::vector<ColorMode> color_modes_;
-  std::map<Colorspace, ColorMode> colorspace_map_;
+  std::map<HwcColorspace, ColorMode> colorspace_map_;
   sdm::SDMPowerMode power_mode_ = sdm::SDMPowerMode::POWER_MODE_OFF;
   std::map<uint32_t, sdm::DisplayConfigVariableInfo> sdm_configs_;
   std::optional<uint32_t> active_sdm_config_id_;

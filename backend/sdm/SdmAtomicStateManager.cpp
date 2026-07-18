@@ -86,7 +86,7 @@ void SdmAtomicStateManager::InitColorModes() {
     if (!color_mode) {
       continue;
     }
-    auto colorspace = ColorUtil::ToColorspace(color_mode.value());
+    auto colorspace = ColorUtil::ToHwcColorspace(color_mode.value());
     auto it = colorspace_map_.find(colorspace);
     if (it != colorspace_map_.end()) {
       ALOGW(
@@ -104,7 +104,7 @@ void SdmAtomicStateManager::InitColorModes() {
         "InitColorModes resulted in no ColorModes being set. Falling back to "
         "kNative.");
     color_modes_.push_back(ColorMode::kNative);
-    colorspace_map_[Colorspace::kDefault] = ColorMode::kNative;
+    colorspace_map_[HwcColorspace::kDefault] = ColorMode::kNative;
   }
 }
 
@@ -241,7 +241,7 @@ std::optional<AtomicCommitResult> SdmAtomicStateManager::ExecuteAtomicCommit(
     ColorMode color_mode = ColorMode::kNative;
     auto it = colorspace_map_.find(*args.colorspace);
     ALOGE_IF(it == colorspace_map_.end(),
-             "Did not find ColorMode for Colorspace %d",
+             "Did not find ColorMode for HwcColorspace %d",
              static_cast<int>(*args.colorspace));
     if (it != colorspace_map_.end()) {
       color_mode = it->second;
