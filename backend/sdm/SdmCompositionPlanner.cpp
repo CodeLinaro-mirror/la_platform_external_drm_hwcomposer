@@ -202,18 +202,17 @@ auto SdmCompositionPlanner::ValidateDisplay(const ICompositorDisplay* display)
   // shared drm_hwcomposer code, then we will need to figure out how to track
   // the drm resources here.
   auto composition_plan = std::make_shared<LayerToPlaneJoiningPlan>();
+  composition_plan->plan.reserve(composition_type_map.size() + 1);
   bool has_client = false;
   for (const auto [layer, composition_type] : composition_type_map) {
     switch (composition_type) {
       // Represent Device and Cursor composition in the plan.
       case CompositionType::kDevice:
       case CompositionType::kCursor:
-        composition_plan->plan.emplace_back(
-            LayerToPlaneJoiningPlan::LayerToPlaneJoining{
-                .layer = layer->GetLayerData(),
-                .plane = nullptr,
-                .z_pos = static_cast<int>(layer->GetZOrder()),
-            });
+        composition_plan->plan.emplace_back(LayerData(layer->GetLayerData()),
+                                            nullptr,
+                                            static_cast<int>(
+                                                layer->GetZOrder()));
         break;
         // Client layer will be appended to the plan.
       case CompositionType::kClient:
@@ -233,12 +232,9 @@ auto SdmCompositionPlanner::ValidateDisplay(const ICompositorDisplay* display)
   // Add another LayertoPlaneJoiningPlan representing the client target buffer.
   if (has_client) {
     const HwcLayer* layer = &display->GetClientLayer();
-    composition_plan->plan.emplace_back(
-        LayerToPlaneJoiningPlan::LayerToPlaneJoining{
-            .layer = layer->GetLayerData(),
-            .plane = nullptr,
-            .z_pos = static_cast<int>(layer->GetZOrder()),
-        });
+    composition_plan->plan.emplace_back(LayerData(layer->GetLayerData()),
+                                        nullptr,
+                                        static_cast<int>(layer->GetZOrder()));
     composition_plan->client_z_order = composition_plan->plan.size() - 1;
   }
 
