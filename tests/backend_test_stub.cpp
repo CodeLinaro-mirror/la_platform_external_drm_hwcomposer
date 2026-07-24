@@ -17,52 +17,23 @@
 #include <memory>
 #include <string>
 
+#include "backend/Backend.h"
 #include "backend/BackendManager.h"
 
 namespace android::drm_hwcomposer {
+
 BackendManager &BackendManager::GetInstance() {
   static BackendManager backend_manager;
   return backend_manager;
 }
 
-void BackendManager::RegisterBackend(const std::string &/*name*/, Backend */*backend*/){
+void BackendManager::RegisterCreator(const std::string & /*name*/,
+                                     BackendCreator /*creator*/) {
 }
 
-void BackendManager::UnregisterBackend(const std::string &/*name*/){
+std::unique_ptr<Backend> BackendManager::CreateBackendForDevice(
+    DrmDevice & /*drm*/) {
+  return nullptr;
 }
 
-void BackendManager::InitializeBackends(){
-}
-
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-std::unique_ptr<DrmDisplayPipeline> BackendManager::CreatePipelineForConnector(
-    DrmConnector &/*connector*/){
-        return nullptr;
-}
-
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-std::unique_ptr<BufferInfoGetter> BackendManager::CreateBufferInfoGetter(){
-        return nullptr;
-}
-
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-bool BackendManager::IsDozeSupported(const std::string &/*driver_name*/) {
-    return false;
-}
-
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-bool BackendManager::IsDozeSuspendSupported(const std::string &/*driver_name*/) {
-    return false;
-}
-
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-bool BackendManager::IsSuspendSupported(const std::string &/*driver_name*/) {
-    return false;
-}
-
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-std::unique_ptr<AtomicCommitSink> BackendManager::CreateAtomicCommitSink(
-      const std::string &/*driver_name*/){
-        return nullptr;
-}
 }   // namespace android::drm_hwcomposer
