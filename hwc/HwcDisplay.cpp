@@ -658,24 +658,21 @@ bool HwcDisplay::IsDozeSupported() const {
   if (IsInHeadlessMode()) {
     return false;
   }
-  return BackendManager::GetInstance().IsDozeSupported(
-      GetPipe().device->GetName());
+  return GetPipe().device->GetBackend().SupportsDoze();
 }
 
 bool HwcDisplay::IsDozeSuspendSupported() const {
   if (IsInHeadlessMode()) {
     return false;
   }
-  return BackendManager::GetInstance().IsDozeSuspendSupported(
-      GetPipe().device->GetName());
+  return GetPipe().device->GetBackend().SupportsDozeSuspend();
 }
 
 bool HwcDisplay::IsSuspendSupported() const {
   if (IsInHeadlessMode()) {
     return false;
   }
-  return BackendManager::GetInstance().IsSuspendSupported(
-      GetPipe().device->GetName());
+  return GetPipe().device->GetBackend().SupportsSuspend();
 }
 
 HwcDisplay::Error HwcDisplay::SetPowerMode(PowerMode mode) {
@@ -865,15 +862,17 @@ bool HwcDisplay::Init() {
 #endif
 
     // Attempt to initialize backlight
-    auto backlights = SysfsBacklightController::EnumerateBacklights();
-    for (const auto &name : backlights) {
-      // TODO(seanpaul): logic to associate backlight with connector
-      backlight_controller_ = SysfsBacklightController::CreateInstanceFromName(
-          name);
-      if (backlight_controller_) {
-        ALOGI("Associated backlight %s with display %d", name.c_str(),
-              static_cast<int>(handle_));
-        break;
+    if (GetPipe().connector->Get()->IsInternal()) {
+      auto backlights = SysfsBacklightController::EnumerateBacklights();
+      for (const auto &name : backlights) {
+        // TODO(seanpaul): logic to associate backlight with connector
+        backlight_controller_ = SysfsBacklightController::CreateInstanceFromName(
+            name);
+        if (backlight_controller_) {
+          ALOGI("Associated backlight %s with display %d", name.c_str(),
+                static_cast<int>(handle_));
+          break;
+        }
       }
     }
   }

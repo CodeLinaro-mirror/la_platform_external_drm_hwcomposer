@@ -34,6 +34,7 @@
 #include <hwc_buffer_allocator.h>
 #include <hwc_socket_handler.h>
 
+#include "backend/BackendManager.h"
 #include "backend/sdm/SdmAtomicStateManager.h"
 #include "backend/sdm/SdmCompositionPlanner.h"
 #include "backend/sdm/SdmDebugCallback.h"
@@ -56,8 +57,6 @@
 #include "utils/log.h"
 
 namespace android::drm_hwcomposer {
-
-using sdm_error::ErrorToString;
 
 // Queue up sdm client IDs from the SDM Hotplug handle. Consume client IDs from
 // the drmhwc hotplug handler.
@@ -97,6 +96,27 @@ class SdmIdMapper {
   std::mutex mutex_;
   std::deque<uint64_t> sdm_ids_;
 };
+
+using sdm_error::ErrorToString;
+
+// Define static members
+std::shared_ptr<sdm::SDMDisplayLifeCycleIntf> SdmBackend::life_cycle_intf_;
+std::shared_ptr<sdm::SDMDisplayLayerBuilderIntf>
+    SdmBackend::layer_builder_intf_;
+std::shared_ptr<sdm::SDMDisplayCapsIntf> SdmBackend::display_caps_intf_;
+std::shared_ptr<sdm::SDMDisplayDrawCycleIntf> SdmBackend::draw_cycle_intf_;
+std::shared_ptr<sdm::SDMDisplaySettingsIntf> SdmBackend::settings_intf_;
+std::shared_ptr<sdm::SDMDisplaySideBandIntf> SdmBackend::sideband_intf_;
+
+std::unique_ptr<sdm::HWCBufferAllocator> SdmBackend::buffer_allocator_;
+std::unique_ptr<sdm::HWCSocketHandler> SdmBackend::socket_handler_;
+std::unique_ptr<sdm::DebugCallbackIntf> SdmBackend::debug_callback_;
+std::unique_ptr<sdm::SDMCompositorCbIntf> SdmBackend::callback_interface_;
+std::unique_ptr<sdm::SDMSideBandCompositorCbIntf>
+    SdmBackend::sideband_callbacks_;
+
+std::unique_ptr<SdmIdMapper> SdmBackend::id_mapper_;
+bool SdmBackend::initialized_ = false;
 
 namespace {
 
@@ -451,14 +471,14 @@ const char* kDriverName = "msm_drm";
 
 // Default base class initialization will associate this backend with the
 // msm_drm drm device.
-SdmBackend::SdmBackend() : BackendManager::Backend(kDriverName) {
+SdmBackend::SdmBackend(DrmDevice& drm) : Backend(drm) {
 }
 
 SdmBackend::~SdmBackend() = default;
 
 bool SdmBackend::Init() {
   if (initialized_) {
-    ALOGI("SdmBackend is already initialized. Skipping.");
+    ALOGI("SdmBackend already initialized. Skipping SDM init.");
     return true;
   }
   ALOGI("Initializing SdmBackend");
@@ -664,7 +684,18 @@ std::optional<SdmBackend::SdmDisplayId> SdmBackend::GetBuiltinDisplayId() {
   return kPrimaryDisplayId;
 }
 
-// NOLINTNEXTLINE(cert-err58-cpp)
-SdmBackend SdmBackend::instance;
+static bool register_sdm = []() {
+  BackendManager::GetInstance()
+      .RegisterCreator(kDriverName,
+                       [](DrmDevice& drm)
+                           -> std::unique_ptr<Backend> {
+                         auto backend = std::make_unique<SdmBackend>(drm);
+                         if (!backend->Init()) {
+                           return nullptr;
+                         }
+                         return backend;
+                       });
+  return true;
+}();
 
 }  // namespace android::drm_hwcomposer
