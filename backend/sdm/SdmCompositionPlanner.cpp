@@ -26,6 +26,7 @@
 #include "utils/log.h"
 
 #include <sdm_interface_factory_v2.h>
+#include <system/graphics.h>
 
 namespace android::drm_hwcomposer {
 namespace {
@@ -58,6 +59,64 @@ CompositionType SdmCompositionTypeToDrmHwc(int32_t sdm_composition_type) {
   }
   ALOGE("Invalid composition type: %d", sdm_composition_type);
   return CompositionType::kInvalid;
+}
+
+android_dataspace_t ReconstructDataspace(HwcColorspace colorspace,
+                                         TransferFunction tf,
+                                         BufferSampleRange range) {
+  // HAL_DATASPACE_UNKNOWN maps to HAL_DATASPACE_STANDARD_UNSPECIFIED,
+  // HAL_DATASPACE_TRANSFER_UNSPECIFIED and HAL_DATASPACE_RANGE_UNSPECIFIED
+  // respectively. When received, HWC should have some appropriate default
+  // behavior in this case. These values are not indicative of an error.
+  int32_t standard = HAL_DATASPACE_STANDARD_UNSPECIFIED;
+  switch (colorspace) {
+    case HwcColorspace::kBt709:
+      standard = HAL_DATASPACE_STANDARD_BT709;
+      break;
+    case HwcColorspace::kBt601:
+      standard = HAL_DATASPACE_STANDARD_BT601_625;
+      break;
+    case HwcColorspace::kDciP3:
+      standard = HAL_DATASPACE_STANDARD_DCI_P3;
+      break;
+    case HwcColorspace::kBt2020:
+      standard = HAL_DATASPACE_STANDARD_BT2020;
+      break;
+    case HwcColorspace::kDefault:
+      break;
+  }
+
+  int32_t transfer = HAL_DATASPACE_TRANSFER_UNSPECIFIED;
+  switch (tf) {
+    case TransferFunction::kPq:
+      transfer = HAL_DATASPACE_TRANSFER_ST2084;
+      break;
+    case TransferFunction::kHlg:
+      transfer = HAL_DATASPACE_TRANSFER_HLG;
+      break;
+    case TransferFunction::kSrgb:
+      transfer = HAL_DATASPACE_TRANSFER_SRGB;
+      break;
+    case TransferFunction::kSmpte170M:
+      transfer = HAL_DATASPACE_TRANSFER_SMPTE_170M;
+      break;
+    case TransferFunction::kUnknown:
+      break;
+  }
+
+  int32_t range_val = HAL_DATASPACE_RANGE_UNSPECIFIED;
+  switch (range) {
+    case BufferSampleRange::kFullRange:
+      range_val = HAL_DATASPACE_RANGE_FULL;
+      break;
+    case BufferSampleRange::kLimitedRange:
+      range_val = HAL_DATASPACE_RANGE_LIMITED;
+      break;
+    case BufferSampleRange::kUndefined:
+      break;
+  }
+
+  return static_cast<android_dataspace_t>(standard | transfer | range_val);
 }
 }  // namespace
 
@@ -314,6 +373,8 @@ void SdmCompositionPlanner::UpdateLayer(const HwcLayer* hwc_layer) {
   UpdateLayerTransform(sdm_layer_id, layer_data);
   UpdateZOrder(sdm_layer_id, hwc_layer->GetZOrder());
   UpdateCompositionType(sdm_layer_id, hwc_layer->GetSfType());
+  UpdateLayerDataspace(sdm_layer_id, layer_data);
+  UpdateLayerBrightness(sdm_layer_id, layer_data);
 
   // TODO: damage and visible region, and others.
 }
@@ -473,6 +534,35 @@ void SdmCompositionPlanner::UpdateCompositionType(
                                                          sdm_composition_type));
   ALOGE_IF(display_error != sdm::kErrorNone,
            "SetLayerCompositionType failed: %s",
+           ErrorToString(display_error).c_str());
+}
+
+void SdmCompositionPlanner::UpdateLayerDataspace(SDMLayerId sdm_layer_id,
+                                                 const LayerData& layer_data) {
+  BufferSampleRange range = BufferSampleRange::kUndefined;
+  if (layer_data.bi.has_value()) {
+    range = layer_data.bi->sample_range;
+  }
+  android_dataspace_t dataspace = ReconstructDataspace(layer_data.colorspace,
+                                                       layer_data.transfer_func,
+                                                       range);
+  auto display_error = layer_intf_->SetLayerDataspace(sdm_display_id_,
+                                                      sdm_layer_id,
+                                                      static_cast<int32_t>(
+                                                          dataspace));
+  ALOGE_IF(display_error != sdm::kErrorNone, "SetLayerDataspace failed: %s",
+           ErrorToString(display_error).c_str());
+}
+
+void SdmCompositionPlanner::UpdateLayerBrightness(SDMLayerId sdm_layer_id,
+                                                  const LayerData& layer_data) {
+  if (!layer_data.brightness.has_value()) {
+    return;
+  }
+  auto display_error = layer_intf_->SetLayerBrightness(sdm_display_id_,
+                                                       sdm_layer_id,
+                                                       *layer_data.brightness);
+  ALOGE_IF(display_error != sdm::kErrorNone, "SetLayerBrightness failed: %s",
            ErrorToString(display_error).c_str());
 }
 

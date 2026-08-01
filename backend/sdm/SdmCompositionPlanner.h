@@ -64,6 +64,10 @@ class SdmCompositionPlanner : public CompositionPlanner {
   void UpdateZOrder(SDMLayerId sdm_layer_id, uint32_t z_order);
   void UpdateCompositionType(SDMLayerId sdm_layer_id,
                              CompositionType composition_type);
+  void UpdateLayerDataspace(SDMLayerId sdm_layer_id,
+                            const LayerData& layer_data);
+  void UpdateLayerBrightness(SDMLayerId sdm_layer_id,
+                             const LayerData& layer_data);
 
   const HwcLayer* GetHwcLayer(SDMLayerId sdm_layer_id) const;
 

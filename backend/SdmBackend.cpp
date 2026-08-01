@@ -26,6 +26,7 @@
 
 #include <cutils/properties.h>
 #include <ui/GraphicBufferMapper.h>
+#include <ui/GraphicTypes.h>
 
 #include <sdm_compositor_cb_intf.h>
 #include <sdm_interface_factory_v2.h>
@@ -140,8 +141,12 @@ class SnapAllocBufferInfoGetter : public BufferInfoMapperMetadata {
 
 class SdmDisplayCapabilities : public BackendDisplayCapabilities {
  public:
-  explicit SdmDisplayCapabilities(const SdmAtomicStateManager* state_manager)
-      : state_manager_(state_manager) {
+  SdmDisplayCapabilities(uint64_t sdm_display_id,
+                         const SdmAtomicStateManager* state_manager,
+                         sdm::SDMDisplayCapsIntf* caps_intf)
+      : state_manager_(state_manager),
+        caps_intf_(caps_intf),
+        sdm_display_id_(sdm_display_id) {
   }
 
   std::optional<std::vector<ColorMode>> GetColorModeOverrides() const override {
@@ -153,9 +158,55 @@ class SdmDisplayCapabilities : public BackendDisplayCapabilities {
     return state_manager_->FilterModes(modes);
   }
 
+  std::optional<std::vector<ui::Hdr>> GetHdrTypesOverride() const override;
+
  private:
   const SdmAtomicStateManager* state_manager_;
+  sdm::SDMDisplayCapsIntf* caps_intf_;
+  uint64_t sdm_display_id_;
 };
+
+std::optional<std::vector<ui::Hdr>>
+SdmDisplayCapabilities::GetHdrTypesOverride() const {
+  uint32_t count = 0;
+  float max_lum = 0;
+  float max_avg_lum = 0;
+  float min_lum = 0;
+
+  auto error = caps_intf_->GetHdrCapabilities(sdm_display_id_, &count, nullptr,
+                                              &max_lum, &max_avg_lum, &min_lum);
+  if (error != sdm::kErrorNone) {
+    ALOGE("GetHdrCapabilities failed for display %" PRIu64 ": %s",
+          sdm_display_id_, ErrorToString(error).c_str());
+    return std::nullopt;
+  }
+
+  std::vector<ui::Hdr> types;
+  if (count > 0) {
+    std::vector<int32_t> sdm_types(count);
+    error = caps_intf_->GetHdrCapabilities(sdm_display_id_, &count,
+                                           sdm_types.data(), &max_lum,
+                                           &max_avg_lum, &min_lum);
+    if (error != sdm::kErrorNone) {
+      ALOGE("GetHdrCapabilities failed for display %" PRIu64 ": %s",
+            sdm_display_id_, ErrorToString(error).c_str());
+      return std::nullopt;
+    }
+    types.resize(count);
+    for (uint32_t i = 0; i < count; ++i) {
+      types[i] = static_cast<ui::Hdr>(sdm_types[i]);
+    }
+  }
+
+  ALOGI("SDM HDR Capabilities for display %" PRIu64
+        ": max_lum=%f, max_avg_lum=%f, min_lum=%f, count=%u",
+        sdm_display_id_, max_lum, max_avg_lum, min_lum, count);
+  for (auto t : types) {
+    ALOGI("  type: %d", static_cast<int>(t));
+  }
+
+  return types;
+}
 
 // TODO: These need to be plumbed back to drm_hwcomposer, or intentionally left
 // unimplemented.
@@ -627,8 +678,9 @@ std::unique_ptr<DrmDisplayPipeline> SdmBackend::CreatePipeline(
   auto state_manager = std::make_unique<
       SdmAtomicStateManager>(sdm_display_id.value(), life_cycle_intf_.get(),
                              draw_cycle_intf_.get(), settings_intf_.get());
-  pipe->capabilities = std::make_unique<SdmDisplayCapabilities>(
-      state_manager.get());
+  pipe->capabilities = std::make_unique<
+      SdmDisplayCapabilities>(sdm_display_id.value(), state_manager.get(),
+                              display_caps_intf_.get());
   pipe->atomic_state_manager = std::move(state_manager);
   pipe->planner = std::make_unique<
       SdmCompositionPlanner>(sdm_display_id.value(), layer_builder_intf_.get(),
