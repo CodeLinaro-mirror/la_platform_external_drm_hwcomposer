@@ -56,6 +56,8 @@ class SdmCompositionPlanner : public CompositionPlanner {
                             const LayerData& layer_data);
   void UpdateLayerDisplayFrame(SDMLayerId sdm_layer_id,
                                const LayerData& layer_data);
+  void UpdateLayerSolidColor(SDMLayerId sdm_layer_id,
+                             const LayerData& layer_data);
   void UpdateLayerAlpha(SDMLayerId sdm_layer_id, const LayerData& layer_data);
   void UpdateLayerSourceCrop(SDMLayerId sdm_layer_id,
                              const LayerData& layer_data);
