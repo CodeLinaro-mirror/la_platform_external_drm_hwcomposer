@@ -38,6 +38,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <tuple>
@@ -139,39 +140,37 @@ HwcDisplay::HwcDisplay(DisplayHandle handle, bool is_virtual, DrmHwc *hwc)
   // operations
   writeback_layer_ = std::make_unique<HwcLayer>(this);
 
-  identity_color_matrix_ = std::make_shared<HalColorTransforMatrix>(
-      kIdentityMatrix);
-
   display_mode_reporter_ = DisplayHotplugConnectModeDetectedAtomReporter::
       Create();
   config_result_reporter_ = DisplayConfigurationResultReporter::Create();
 }
 
 void HwcDisplay::SetColorTransformMatrix(
-    const HalColorTransforMatrix &color_transform_matrix) {
-  color_transform_is_identity_ = std::equal(color_transform_matrix.begin(),
-                                            color_transform_matrix.end(),
-                                            kIdentityMatrix.begin(),
-                                            float_equals);
-  ctm_has_offset_ = false;
-
+    const HalColorTransformMatrix &color_transform_matrix) {
   if (IsInHeadlessMode())
     return;
 
-  if (color_transform_is_identity_) {
-    SetColorMatrixToIdentity();
-    return;
+  const bool
+      color_transform_is_identity = std::equal(color_transform_matrix.begin(),
+                                               color_transform_matrix.end(),
+                                               kIdentityMatrix.begin(),
+                                               float_equals);
+  if (color_transform_is_identity) {
+    client_color_matrix_ = GetIdentityCtmPtr();
+    client_ctm_has_offset_ = false;
+  } else {
+    client_ctm_has_offset_ = TransformHasOffsetValue(
+        color_transform_matrix.data());
+    client_color_matrix_ = std::make_shared<HalColorTransformMatrix>(
+        color_transform_matrix);
   }
 
-  ctm_has_offset_ = TransformHasOffsetValue(color_transform_matrix.data());
-  color_matrix_ = std::make_shared<HalColorTransforMatrix>(
-      color_transform_matrix);
+  UpdateColorTransformMatrix();
 }
 
-void HwcDisplay::SetColorMatrixToIdentity() {
-  ctm_has_offset_ = false;
-  color_matrix_ = identity_color_matrix_;
-  color_transform_is_identity_ = true;
+void HwcDisplay::UpdateColorTransformMatrix() {
+  color_matrix_ = ColorUtil::Multiply(render_intent_matrix_,
+                                      client_color_matrix_);
 }
 
 HwcDisplay::~HwcDisplay() {
@@ -233,27 +232,32 @@ void HwcDisplay::SetOutputType(OutputType hdr_output_type) {
     case OutputType::kSystem: {
       std::vector<ui::Hdr> hdr_types;
       GetEdid()->GetSupportedHdrTypes(hdr_types);
-      if (!hdr_types.empty()) {
-        SetHdrHeadroom();
-        auto type = hdr_types.front();
-        switch (type) {
-          case ui::Hdr::HDR10:
-            SetHdrOutputMetadata(ColorGamut::BT2020(), TransferFunction::kPq);
-            break;
-          case ui::Hdr::HLG:
-            SetHdrOutputMetadata(ColorGamut::BT2020(), TransferFunction::kHlg);
-            break;
-          default:
-            ALOGW("HDR type %d is not supported, using Display BT2020 instead.",
-                  static_cast<int>(type));
-            SetHdrOutputMetadata(ColorGamut::BT2020(),
-                                 TransferFunction::kSmpte170M);
-            break;
-        }
-        min_bpc_ = 8;
+      if (hdr_types.empty() && !forced_color_mode_) {
+        SetHdrOutputMetadata(ColorGamut::BT2020(), TransferFunction::kSrgb);
+        min_bpc_ = 6;
         break;
       }
-      [[fallthrough]];
+
+      // TODO: pick appropriate HDR type
+      SetHdrHeadroom();
+      min_bpc_ = 8;
+      auto type = (hdr_types.empty() && forced_color_mode_) ? ui::Hdr::HDR10
+                                                            : hdr_types.front();
+      switch (type) {
+        case ui::Hdr::HDR10:
+          SetHdrOutputMetadata(ColorGamut::BT2020(), TransferFunction::kPq);
+          break;
+        case ui::Hdr::HLG:
+          SetHdrOutputMetadata(ColorGamut::BT2020(), TransferFunction::kHlg);
+          break;
+        default:
+          ALOGW("HDR type %d is not supported, using Display BT2020 instead.",
+                static_cast<int>(type));
+          SetHdrOutputMetadata(ColorGamut::BT2020(),
+                               TransferFunction::kSmpte170M);
+          break;
+      }
+      break;
     }
     case OutputType::kSdr:
       hdr_headroom_ = {};
@@ -776,6 +780,31 @@ void HwcDisplay::Deinit() {
   }
 }
 
+void HwcDisplay::InitForcedColorMode() {
+  if (IsInHeadlessMode()) {
+    return;
+  }
+
+  // Forced color modes only apply to the internal display
+  if (GetPipe().connector && GetPipe().connector->Get() &&
+      GetPipe().connector->Get()->IsExternal()) {
+    return;
+  }
+
+  if (hwc_->GetResMan().ForceColorMode() < 0) {
+    return;
+  }
+
+  auto force_color_mode = static_cast<ColorMode>(
+      hwc_->GetResMan().ForceColorMode());
+  if (force_color_mode < ColorMode::kNative ||
+      force_color_mode > ColorMode::kDisplayBt2020) {
+    return;
+  }
+
+  forced_color_mode_ = force_color_mode;
+}
+
 void HwcDisplay::InitUseColorPipeline() {
   if (IsInHeadlessMode()) {
     use_color_pipeline_ = false;
@@ -798,7 +827,11 @@ void HwcDisplay::InitWcgSupported() {
                   GetPipe().crtc->Get()->GetCtmProperty();
   std::vector<ColorMode> color_modes;
   GetEdid()->GetColorModes(color_modes);
-  has_wcg_support_ = (use_color_pipeline_ || crtc_ctm) && !color_modes.empty();
+  // TODO check for WCG modes
+  has_wcg_support_ = (use_color_pipeline_ || crtc_ctm) &&
+                     (!color_modes.empty() ||
+                      (forced_color_mode_ &&
+                       forced_color_mode_.value() != ColorMode::kNative));
 }
 
 void HwcDisplay::InitHdrSupported() {
@@ -822,6 +855,7 @@ void HwcDisplay::InitHdrSupported() {
                     GetPipe().crtc->Get()->GetGammaLutSizeProperty();
   std::vector<ui::Hdr> hdr_types;
   GetEdid()->GetSupportedHdrTypes(hdr_types);
+  // TODO check for HDR types
   has_hdr_support_ = use_color_pipeline_ && crtc_gamma && has_wcg_support_ &&
                      GetPipe().connector && GetPipe().connector->Get() &&
                      (GetPipe().connector->Get()->IsExternal() ||
@@ -830,7 +864,9 @@ void HwcDisplay::InitHdrSupported() {
                          .connector->Get()
                          ->GetHdrOutputMetadataProperty() &&
                      GetPipe().connector->Get()->GetColorspaceProperty() &&
-                     !hdr_types.empty();
+                     (!hdr_types.empty() ||
+                      (forced_color_mode_ &&
+                       forced_color_mode_.value() != ColorMode::kNative));
 }
 
 bool HwcDisplay::Init() {
@@ -891,8 +927,6 @@ bool HwcDisplay::Init() {
   lp.blend_mode = BufferBlendMode::kPreMult;
   client_layer_.SetLayerProperties(lp);
 
-  SetColorMatrixToIdentity();
-
   if (is_virtual_) {
     configs_ = configs_generator_.GetFakeMode(virtual_disp_width_,
                                               virtual_disp_height_);
@@ -927,6 +961,7 @@ bool HwcDisplay::Init() {
     configs_ = std::move(*configs);
   }
 
+  InitForcedColorMode();
   InitUseColorPipeline();
   InitWcgSupported();
   InitHdrSupported();
@@ -993,40 +1028,59 @@ auto HwcDisplay::GetColorModes() const -> std::vector<ColorMode> {
     return {ColorMode::kNative};
   }
 
-  std::vector<ColorMode> modes;
-  GetEdid()->GetColorModes(modes);
-
-  if (GetPipe().connector->Get()->IsInternal() &&
-      hwc_->GetResMan().ForceColorMode() >= 0) {
-    auto force_color_mode = static_cast<ColorMode>(
-        hwc_->GetResMan().ForceColorMode());
-
-    if (force_color_mode >= ColorMode::kNative &&
-        force_color_mode <= ColorMode::kDisplayBt2020) {
-      modes.clear();
-      modes.emplace_back(ColorMode::kNative);
-
-      if (force_color_mode != ColorMode::kNative) {
-        modes.emplace_back(force_color_mode);
-      }
-
-      return modes;
-    }
+  // If forced_color_mode_ is set, override the color modes.
+  if (forced_color_mode_.has_value()) {
+    std::set<ColorMode> modes;
+    modes.emplace(ColorMode::kNative);
+    modes.emplace(ColorMode::kSrgb);
+    modes.emplace(forced_color_mode_.value());
+    return {modes.begin(), modes.end()};
   }
 
   if (!GetPipe().connector->Get()->GetColorspaceProperty()) {
     return {ColorMode::kNative};
   }
 
+  // TODO: refactor to use set instead of vector
+  std::vector<ColorMode> modes;
+  GetEdid()->GetColorModes(modes);
+
   if (modes.empty()) {
     return {ColorMode::kNative};
   }
 
+  modes.emplace_back(ColorMode::kSrgb);
   return modes;
 }
 
-void HwcDisplay::SetColorMode(ColorMode mode) {
-  colorspace_ = ColorUtil::ToHwcColorspace(mode);
+auto HwcDisplay::GetRenderIntents(ColorMode /*color_mode*/) const
+    -> std::vector<ui::RenderIntent> {
+  return {ui::RenderIntent::COLORIMETRIC,
+          ui::RenderIntent::TONE_MAP_COLORIMETRIC, kVendorBoostedRenderIntent};
+}
+
+void HwcDisplay::SetColorMode(ColorMode mode, ui::RenderIntent render_intent) {
+  // If force_color_mode is set, override the color modes.
+  colorspace_ = forced_color_mode_
+                    ? ColorUtil::ToHwcColorspace(forced_color_mode_.value())
+                    : ColorUtil::ToHwcColorspace(mode);
+
+  switch (render_intent) {
+    case ui::RenderIntent::COLORIMETRIC:
+    case ui::RenderIntent::TONE_MAP_COLORIMETRIC:
+      render_intent_matrix_ = GetIdentityCtmPtr();
+      break;
+    default:
+      if (render_intent == kVendorBoostedRenderIntent) {
+        render_intent_matrix_ = GetBoostedCTMPtr();
+      } else {
+        ALOGW("Unsupported render intent (%d). Fallback to identity CTM",
+              static_cast<int32_t>(render_intent));
+        render_intent_matrix_ = GetIdentityCtmPtr();
+      }
+  }
+
+  UpdateColorTransformMatrix();
 }
 
 void HwcDisplay::GetHdrCapabilities(std::vector<ui::Hdr> *types,
@@ -1049,15 +1103,12 @@ void HwcDisplay::GetHdrCapabilities(std::vector<ui::Hdr> *types,
     }
   }
 
-  // Return HDR caps only when we have the ability to set HDR
-  const DrmDisplayPipeline &pipeline = GetPipe();
-  if (pipeline.connector == nullptr || pipeline.connector->Get() == nullptr ||
-      !pipeline.connector->Get()->GetHdrOutputMetadataProperty()) {
-    return;
-  }
-
   GetEdid()->GetHdrCapabilities(*types, max_luminance, max_average_luminance,
                                 min_luminance);
+  // TODO: pick appropriate HDR type
+  if (types->empty() && forced_color_mode_) {
+    types->emplace_back(ui::Hdr::HDR10);
+  }
 }
 
 auto HwcDisplay::IsHdcpPropertyPresent() -> bool {
@@ -1073,8 +1124,8 @@ auto HwcDisplay::IsHdcpPropertyPresent() -> bool {
 
 auto HwcDisplay::StartHdcp() -> bool {
   /*
-   * Client can request to start Hdcp
-   * If Client requests to start Hdcp, internal state is set to kDesired
+   * Hdcp will be enabled on hotplug or client can request to start Hdcp
+   * With requests to start Hdcp, internal state is set to kDesired
    * else the state stays as Undesired
    * Since the HDCP Content and Content Protection prop are optional
    * We need to make sure the connector has these properties else
@@ -1083,11 +1134,11 @@ auto HwcDisplay::StartHdcp() -> bool {
    */
   if (hdcpcon_ == nullptr) {
     ALOGE(
-        "Client requested HDCP, but HDCP properties not available on that "
+        "HDCP requested, but HDCP properties not available on that "
         "display");
     return false;
   }
-  ALOGI("Client requested to start HDCP");
+  ALOGI("HDCP requested to start");
   hdcpcon_->Start();
   return true;
 }
@@ -1336,18 +1387,20 @@ std::optional<AtomicCommitArgs> HwcDisplay::CreateFrameUpdateCommit(
     return std::nullopt;
   }
 
-  // CTM will be applied by the client, don't apply DRM CTM
   const bool all_client_layers = a_args.composition->client_z_order &&
                                  a_args.composition->plan.size() == 1;
+  // When client CTM will be applied by the GPU, only apply render intent CTM
+  // via DRM.
   if (all_client_layers &&
       hwc_->GetResMan().GetCtmHandling() == CtmHandling::kDrmOrGpu) {
-    a_args.color_matrix = identity_color_matrix_;
+    a_args.color_matrix = render_intent_matrix_;
   }
 
-  // CTM with offset cannot be processed by CTM prop
-  if (ctm_has_offset_ &&
+  // Client CTM with offset cannot be processed by CTM prop. Only apply render
+  // intent CTM which will never have offset.
+  if (client_ctm_has_offset_ &&
       !(UseColorPipeline() || hwc_->GetResMan().ForceCtmHandlesOffset())) {
-    a_args.color_matrix = identity_color_matrix_;
+    a_args.color_matrix = render_intent_matrix_;
   }
 
   if (pipeline_->writeback_connector) {
@@ -1526,13 +1579,13 @@ std::shared_ptr<BindingOwner<DrmPlane>> HwcDisplay::GetCursorPlane() const {
 }
 
 bool HwcDisplay::CtmByGpu() const {
-  if (color_transform_is_identity_)
+  if (client_color_matrix_ == GetIdentityCtmPtr())
     return false;
 
   if (UseColorPipeline())
     return false;
 
-  if (GetPipe().crtc->Get()->GetCtmProperty() && !ctm_has_offset_)
+  if (GetPipe().crtc->Get()->GetCtmProperty() && !client_ctm_has_offset_)
     return false;
 
   if (hwc_->GetResMan().GetCtmHandling() == CtmHandling::kDrmOrIgnore)
@@ -1781,7 +1834,7 @@ void HwcDisplay::LogModesOnHotplug() {
 
   const uint32_t
       connection_type = GetPipe().connector->Get()->GetConnectorType();
-  const bool has_path = GetPipe().connector->Get()->HasPathProperty();
+  const bool is_mst = GetPipe().connector->Get()->IsMst();
 
   auto vendor = EdidWrapper::VendorProductInfo{};
   uint32_t vrr_range_min = 0;
@@ -1841,7 +1894,7 @@ void HwcDisplay::LogModesOnHotplug() {
          .max_average_luminance = max_average_luminance,
          .min_luminance = min_luminance,
          .connection_type = connection_type,
-         .has_path = has_path,
+         .has_path = is_mst,
          .vrr_range_min = vrr_range_min,
          .vrr_range_max = vrr_range_max};
 
@@ -1893,10 +1946,6 @@ void HwcDisplay::LogConfigResult(const AtomicCommitArgs &args, bool is_success,
 
 bool HwcDisplay::CursorPlaneNeedsColorPipeline(
     const HwcLayer &cursor_layer) const {
-  if (!identity_color_matrix_) {
-    return false;
-  }
-
   if (!UseColorPipeline()) {
     return false;
   }
@@ -1912,8 +1961,8 @@ bool HwcDisplay::CursorPlaneNeedsColorPipeline(
     return false;
   }
 
-  std::shared_ptr<drm_color_ctm_3x4>
-      identity_3x4 = ColorUtil::ToColorTransform3x4(identity_color_matrix_);
+  static const auto identity_3x4 = ColorUtil::ToColorTransform3x4(
+      GetIdentityCtmPtr());
 
   return (memcmp(cursor_matrix->matrix, identity_3x4->matrix,
                  sizeof(identity_3x4->matrix)) != 0);

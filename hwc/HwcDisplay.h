@@ -26,6 +26,7 @@
 #include <vector>
 
 #include <ui/ColorSpace.h>
+#include <ui/GraphicTypes.h>
 
 #include "compositor/CompositionPlanner.h"
 #include "compositor/DisplayInfo.h"
@@ -67,7 +68,6 @@ struct CompositionAttributes;
 struct CompositionStats;
 struct DrmDisplayPipeline;
 
-using DisplayHandle = int64_t;
 using EdidWrapperUnique = std::unique_ptr<EdidWrapper>;
 using ColorGamut = ::android::ColorSpace;
 
@@ -78,6 +78,9 @@ class FrontendDisplayBase {
 
 inline constexpr uint32_t kPrimaryDisplay = 0;
 inline constexpr float kBrightnessUnset = -1;
+
+inline constexpr ui::RenderIntent
+    kVendorBoostedRenderIntent = static_cast<ui::RenderIntent>(256);
 
 // NOLINTNEXTLINE
 class HwcDisplay : public ICompositorDisplay {
@@ -98,25 +101,19 @@ class HwcDisplay : public ICompositorDisplay {
 
   enum DisplayType { kInternal, kExternal, kVirtual };
 
-  enum class PowerMode {
-    kOff,
-    kDoze,
-    kDozeSuspend,
-    kSuspend,
-    kOn,
-  };
+  using PowerMode = android::drm_hwcomposer::PowerMode;
 
   HwcDisplay(DisplayHandle handle, bool is_virtual, DrmHwc *hwc);
   HwcDisplay(const HwcDisplay &) = delete;
   ~HwcDisplay() override;
 
   auto GetColorTransformMatrix() const
-      -> std::shared_ptr<const HalColorTransforMatrix> override {
+      -> std::shared_ptr<const HalColorTransformMatrix> override {
     return color_matrix_;
   }
 
   void SetColorTransformMatrix(
-      const HalColorTransforMatrix &color_transform_matrix);
+      const HalColorTransformMatrix &color_transform_matrix);
 
   bool CursorPlaneNeedsColorPipeline(
       const HwcLayer &cursor_layer) const override;
@@ -232,7 +229,9 @@ class HwcDisplay : public ICompositorDisplay {
   auto DestroyLayer(ILayerId layer_id) -> bool;
 
   auto GetColorModes() const -> std::vector<ColorMode>;
-  void SetColorMode(ColorMode color_mode);
+  auto GetRenderIntents(ColorMode color_mode) const
+      -> std::vector<ui::RenderIntent>;
+  void SetColorMode(ColorMode color_mode, ui::RenderIntent render_intent);
 
   void GetHdrCapabilities(std::vector<ui::Hdr> *types, float *max_luminance,
                           float *max_average_luminance,
@@ -272,6 +271,8 @@ class HwcDisplay : public ICompositorDisplay {
   size_t GetNumAvailablePlanes() const override;
   std::shared_ptr<BindingOwner<DrmPlane>> GetCursorPlane() const override;
 
+  // Whether the GPU should be responsible for the client CTM. (GPU is never
+  // responsible for render intent CTM).
   bool CtmByGpu() const override;
 
   bool ForcedScalingWithGpu() const override;
@@ -345,6 +346,7 @@ class HwcDisplay : public ICompositorDisplay {
   void InitUseColorPipeline();
   void InitWcgSupported();
   void InitHdrSupported();
+  void InitForcedColorMode();
 
   // Before CreateFrameUpdateCommit() can be called, it must be ensured that
   // the composition's internal states are up to date and ready to create an
@@ -390,7 +392,7 @@ class HwcDisplay : public ICompositorDisplay {
   // transitions and update the config groups.
   void SetConfigGroupsForActiveConfig();
 
-  void SetColorMatrixToIdentity();
+  void UpdateColorTransformMatrix();
 
   bool Init();
 
@@ -434,10 +436,14 @@ class HwcDisplay : public ICompositorDisplay {
   std::unique_ptr<HwcLayer> writeback_layer_;
   uint16_t virtual_disp_width_{};
   uint16_t virtual_disp_height_{};
-  std::shared_ptr<HalColorTransforMatrix> color_matrix_;
-  std::shared_ptr<HalColorTransforMatrix> identity_color_matrix_;
-  bool color_transform_is_identity_{};
-  bool ctm_has_offset_ = false;
+  std::shared_ptr<const HalColorTransformMatrix>
+      color_matrix_ = GetIdentityCtmPtr();
+  std::shared_ptr<const HalColorTransformMatrix>
+      client_color_matrix_ = GetIdentityCtmPtr();
+  // ASSERTION: render_intent_matrix_ must never have offset.
+  std::shared_ptr<const HalColorTransformMatrix>
+      render_intent_matrix_ = GetIdentityCtmPtr();
+  bool client_ctm_has_offset_ = false;
   ContentType content_type_ = ContentType::kNoData;
   HwcColorspace colorspace_{};
   TransferFunction transfer_func_{};
@@ -449,6 +455,7 @@ class HwcDisplay : public ICompositorDisplay {
   bool has_wcg_support_ = false;
   bool has_hdr_support_ = false;
   bool use_color_pipeline_ = false;
+  std::optional<ColorMode> forced_color_mode_;
 
   // Most recent result of ValidateStagedComposition. Must be kept alive until
   // the composition is committed.
