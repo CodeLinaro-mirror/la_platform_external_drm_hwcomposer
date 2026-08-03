@@ -27,6 +27,7 @@
 #include "compositor/CompositionPlanner.h"
 #include "compositor/DisplayInfo.h"
 #include "compositor/FlatteningController.h"
+#include "compositor/ICompositorDisplay.h"
 #include "compositor/LayerData.h"
 #include "compositor/ShortCircuitor.h"
 #include "compositor/mapper/LayerMapper.h"
@@ -168,7 +169,7 @@ CommitStatus TestLayerMappings(
   return result;
 }
 
-bool HasOffset(const std::shared_ptr<const HalColorTransforMatrix>& matrix) {
+bool HasOffset(const std::shared_ptr<const HalColorTransformMatrix>& matrix) {
   if (!matrix) {
     return false;
   }
