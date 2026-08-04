@@ -52,6 +52,7 @@ class Properties {
   static auto ShortCircuitIgnoreCtm() -> bool;
   static auto ForceCtmHandlesOffset() -> bool;
   static auto ExternalHdrEnabled() -> bool;
+  static auto SkipPlaneDamageClips() -> bool;
 };
 
 }  // namespace android::drm_hwcomposer
