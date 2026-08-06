@@ -716,7 +716,7 @@ std::optional<SdmBackend::SdmDisplayId> SdmBackend::GetDisplayIdForConnector(
   }
 
   // Retry-loop until there is a corresponding hotplug event from SDM.
-  constexpr int kNumRetries = 5;
+  constexpr int kNumRetries = 10;
   for (int retries = 0; retries < kNumRetries; ++retries) {
     auto client_id = id_mapper_->GetNextId();
     if (client_id) {
