@@ -163,15 +163,36 @@ def main():
           ["git", "cherry-pick", "--continue", "--no-edit"], cwd=repo_root
       )
 
-    # Now the commit is created. Amend it to add prefix and Link.
+    # Now the commit is created. Amend it to add prefix and link.
     msg_res = run_command(["git", "log", "-1", "--pretty=%B"], cwd=repo_root)
     current_msg = msg_res.stdout.strip()
+
+    # Prompt for Bug ID interactively
+    print(f"\n==================================================")
+    print(f"Commit Subject: {commit['title']}")
+    print(f"MR ID: {args.mr_number}")
+
+    # If not interactive, try reading from /dev/tty
+    if not sys.stdin.isatty():
+        try:
+            with open("/dev/tty", "r") as tty_in:
+                print("Enter Bug ID for this commit (or leave empty to skip bug trailer): ", end="", flush=True, file=sys.stderr)
+                bug_id = tty_in.readline().strip()
+        except OSError:
+            bug_id = ""
+    else:
+        bug_id = input("Enter Bug ID for this commit (or leave empty to skip bug trailer): ").strip()
 
     prefix = "UPSTREAM: " if is_merged else "FROMGIT: "
     if was_backported:
       prefix = "BACKPORT: " + prefix
 
-    new_msg = f"{prefix}{current_msg}\nLink: {mr_url}"
+    new_msg = f"{prefix}{current_msg}\n\n"
+    if bug_id:
+        new_msg += f"Bug: {bug_id}\n"
+    new_msg += f"Test: TreeHugger\n"
+    if mr_url:
+        new_msg += f"Merged-In: {mr_url}\n"
 
     # Final commit amendment
     verbose_print("Amending commit message...")
