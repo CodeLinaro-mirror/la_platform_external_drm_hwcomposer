@@ -368,6 +368,7 @@ void SdmCompositionPlanner::UpdateLayer(const HwcLayer* hwc_layer) {
   UpdateLayerBuffer(sdm_layer_id, layer_data);
   UpdateLayerBlendMode(sdm_layer_id, layer_data);
   UpdateLayerDisplayFrame(sdm_layer_id, layer_data);
+  UpdateLayerSolidColor(sdm_layer_id, layer_data);
   UpdateLayerAlpha(sdm_layer_id, layer_data);
   UpdateLayerSourceCrop(sdm_layer_id, layer_data);
   UpdateLayerTransform(sdm_layer_id, layer_data);
@@ -444,6 +445,30 @@ void SdmCompositionPlanner::UpdateLayerDisplayFrame(
   auto display_error = layer_intf_->SetLayerDisplayFrame(sdm_display_id_,
                                                          sdm_layer_id, frame);
   ALOGE_IF(display_error != sdm::kErrorNone, "SetLayerDisplayFrame failed: %s",
+           ErrorToString(display_error).c_str());
+}
+
+void SdmCompositionPlanner::UpdateLayerSolidColor(SDMLayerId sdm_layer_id,
+                                                  const LayerData& layer_data) {
+  if (!layer_data.solid_color.has_value()) {
+    return;
+  }
+
+  // Transaction#SetColor in SurfaceControl.java mandates channel value of [0,
+  // 1f]. RenderEngine also receives unmodifed channel value. Should really just
+  // be float and be left to SDM to convert considering the dataspace.
+  sdm::SDMColor color{
+      .r = static_cast<uint8_t>(layer_data.solid_color->r * 255.f),
+      .g = static_cast<uint8_t>(layer_data.solid_color->g * 255.f),
+      .b = static_cast<uint8_t>(layer_data.solid_color->b * 255.f),
+      // OutputLayer::writeSolidColorStateToHWC() in SF hard codes the alpha
+      // channel to 1.0F.
+      .a = static_cast<uint8_t>(layer_data.solid_color->a * 255.f),
+  };
+
+  auto display_error = layer_intf_->SetLayerColor(sdm_display_id_, sdm_layer_id,
+                                                  color);
+  ALOGE_IF(display_error != sdm::kErrorNone, "SetLayerColor failed: %s",
            ErrorToString(display_error).c_str());
 }
 
