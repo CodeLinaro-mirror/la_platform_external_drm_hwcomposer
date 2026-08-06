@@ -179,6 +179,10 @@ auto Properties::ForcedHolePunchingEnabled() -> bool {
   return (property_get_bool("ro.surface_flinger.force_hole_punch", 0) != 0);
 }
 
+auto Properties::SkipInternalDisplayReset() -> bool {
+  return (property_get_bool("vendor.hwc.drm.skip_internal_display_reset", 0) != 0);
+}
+
 auto Properties::GetCtmHandling() -> CtmHandling {
   char proptext[PROPERTY_VALUE_MAX];
   constexpr char kDrmOrGpu[] = "DRM_OR_GPU";
@@ -246,6 +250,18 @@ auto Properties::ForceDisableMrr() -> bool {
 auto Properties::MinRefreshRate() -> std::optional<int> {
   int val = property_get_int32("ro.vendor.hwc.drm.min_refresh_rate", -1);
   return val >= 0 ? std::make_optional(val) : std::nullopt;
+}
+
+auto Properties::ExternalHdrEnabled() -> bool {
+  constexpr int kDefault = 1;
+  return (property_get_bool("vendor.hwc.drm.external_hdr_enabled", kDefault) !=
+          0);
+}
+
+auto Properties::SkipPlaneDamageClips() -> bool {
+  constexpr int kDefault = 0;
+  return (property_get_bool("vendor.hwc.drm.skip_plane_damage_clips",
+                            kDefault) != 0);
 }
 
 }  // namespace android::drm_hwcomposer
