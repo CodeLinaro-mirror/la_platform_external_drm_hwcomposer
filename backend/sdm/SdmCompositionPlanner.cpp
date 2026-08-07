@@ -25,6 +25,7 @@
 #include "hwc/HwcDisplay.h"
 #include "utils/log.h"
 
+#include <cmath>
 #include <sdm_interface_factory_v2.h>
 #include <system/graphics.h>
 
@@ -458,12 +459,12 @@ void SdmCompositionPlanner::UpdateLayerSolidColor(SDMLayerId sdm_layer_id,
   // 1f]. RenderEngine also receives unmodifed channel value. Should really just
   // be float and be left to SDM to convert considering the dataspace.
   sdm::SDMColor color{
-      .r = static_cast<uint8_t>(layer_data.solid_color->r * 255.f),
-      .g = static_cast<uint8_t>(layer_data.solid_color->g * 255.f),
-      .b = static_cast<uint8_t>(layer_data.solid_color->b * 255.f),
+      .r = static_cast<uint8_t>(std::round(layer_data.solid_color->r * 255.f)),
+      .g = static_cast<uint8_t>(std::round(layer_data.solid_color->g * 255.f)),
+      .b = static_cast<uint8_t>(std::round(layer_data.solid_color->b * 255.f)),
       // OutputLayer::writeSolidColorStateToHWC() in SF hard codes the alpha
       // channel to 1.0F.
-      .a = static_cast<uint8_t>(layer_data.solid_color->a * 255.f),
+      .a = static_cast<uint8_t> std::round((layer_data.solid_color->a * 255.f)),
   };
 
   auto display_error = layer_intf_->SetLayerColor(sdm_display_id_, sdm_layer_id,
