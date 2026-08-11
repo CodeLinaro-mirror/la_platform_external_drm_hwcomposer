@@ -1,13 +1,37 @@
-soong_config_module_type_import {
-    from: "external/drm_hwcomposer/Android.bp",
-    module_types: ["drm_hwcomposer_backend_defaults"],
+soong_config_module_type {
+    name: "drm_hwcomposer_backend_defaults",
+    module_type: "cc_defaults",
+    config_namespace: "DRMHWC",
+    variables: [
+        "backend",
+        "desktop_variant",
+    ],
+    properties: [
+        "srcs",
+        "header_libs",
+        "shared_libs",
+    ],
+}
+
+soong_config_string_variable {
+    name: "backend",
+    values: ["sdm"],
+}
+
+soong_config_string_variable {
+    name: "desktop_variant",
+    values: [
+        "default",
+        "x1",
+        "x2",
+    ],
 }
 
 drm_hwcomposer_backend_defaults {
     name: "sdm_backend",
     soong_config_variables: {
-        backend: {
-            sdm: {
+        desktop_variant: {
+            default: {
                 srcs: [
                     "backend/SdmBackend.cpp",
                     "backend/sdm/sdm_error.cpp",
@@ -15,8 +39,6 @@ drm_hwcomposer_backend_defaults {
                     "backend/sdm/SdmCompositionPlanner.cpp",
                     "backend/sdm/SdmDebugCallback.cpp",
                     "backend/sdm/SnapAllocHandle.cpp",
-
-                    // Helpers from qti composer.
                     "//hardware/qcom/desktop/display/composer:composer_helper_srcs",
                 ],
                 header_libs: [
@@ -38,6 +60,72 @@ drm_hwcomposer_backend_defaults {
                     "//hardware/qcom/desktop/display/gralloc:libgrallocutils",
                     "//hardware/qcom/desktop/display/gralloc:libgralloc.qti",
                     "//vendor/qcom/desktop/opensource/display-core/snapalloc:vendor.qti.hardware.display.snapalloc-impl",
+                    "android.hardware.graphics.allocator-V2-ndk",
+                    "android.hardware.graphics.mapper@4.0",
+                ],
+            },
+            x1: {
+                srcs: [
+                    "backend/SdmBackend.cpp",
+                    "backend/sdm/sdm_error.cpp",
+                    "backend/sdm/SdmAtomicStateManager.cpp",
+                    "backend/sdm/SdmCompositionPlanner.cpp",
+                    "backend/sdm/SdmDebugCallback.cpp",
+                    "backend/sdm/SnapAllocHandle.cpp",
+                    "//hardware/qcom/desktop/x1/display/composer::composer_helper_srcs",
+                ],
+                header_libs: [
+                    "//vendor/qcom/desktop/x1/opensource/display-intf:snapalloc_interface_headers",
+                    "//vendor/qcom/desktop/x1/opensource/display-intf:sdmclient_interface_headers",
+                    "//vendor/qcom/desktop/x1/opensource/display-core:display_core_headers",
+                    "//hardware/qcom/desktop/x1/display/composer:composer_helper_headers",
+                    "//hardware/qcom/desktop/x1/display:display_headers",
+                    "libimapper_stablec",
+                    "libimapper_providerutils",
+                ],
+                shared_libs: [
+                    "//vendor/qcom/desktop/x1/opensource/display-core/sdm/libs/core:libsdmcore",
+                    "//vendor/qcom/desktop/x1/opensource/display-core/sdmclient:libsdmclient",
+                    "//vendor/qcom/desktop/x1/opensource/display-core/sdm/libs/utils:libsdmutils",
+                    "//hardware/qcom/desktop/x1/display/gralloc:libmapperutils",
+                    "//vendor/qcom/desktop/x1/opensource/display-core/libdebug:libdisplaydebug",
+                    "libvndksupport",
+                    "//hardware/qcom/desktop/x1/display/gralloc:libgrallocutils",
+                    "//hardware/qcom/desktop/x1/display/gralloc:libgralloc.qti",
+                    "//vendor/qcom/desktop/x1/opensource/display-core/snapalloc:vendor.qti.hardware.display.snapalloc-impl",
+                    "android.hardware.graphics.allocator-V2-ndk",
+                    "android.hardware.graphics.mapper@4.0",
+                ],
+            },
+            x2: {
+                srcs: [
+                    "backend/SdmBackend.cpp",
+                    "backend/sdm/sdm_error.cpp",
+                    "backend/sdm/SdmAtomicStateManager.cpp",
+                    "backend/sdm/SdmCompositionPlanner.cpp",
+                    "backend/sdm/SdmDebugCallback.cpp",
+                    "backend/sdm/SnapAllocHandle.cpp",
+                    "//hardware/qcom/desktop/x2/display/composer:composer_helper_srcs",
+                ],
+                header_libs: [
+                    "//vendor/qcom/desktop/x2/opensource/display-intf:snapalloc_interface_headers",
+                    "//vendor/qcom/desktop/x2/opensource/display-intf:sdmclient_interface_headers",
+                    "//vendor/qcom/desktop/x2/opensource/display-core:display_core_headers",
+                    "//hardware/qcom/desktop/x2/display/composer:composer_helper_headers",
+                    "//hardware/qcom/desktop/x2/display:display_headers",
+                    "libimapper_stablec",
+                    "libimapper_providerutils",
+                ],
+                shared_libs: [
+                    "//vendor/qcom/desktop/x2/opensource/display-core/sdm/libs/core:libsdmcore",
+                    "//vendor/qcom/desktop/x2/opensource/display-core/sdmclient:libsdmclient",
+                    "//vendor/qcom/desktop/x2/opensource/display-core/sdm/libs/utils:libsdmutils",
+                    "//hardware/qcom/desktop/x2/display/gralloc:libmapperutils",
+                    "//vendor/qcom/desktop/x2/opensource/display-core/libdebug:libdisplaydebug",
+                    "libvndksupport",
+                    "//hardware/qcom/desktop/x2/display/gralloc:libgrallocutils",
+                    "//hardware/qcom/desktop/x2/display/gralloc:libgralloc.qti",
+                    "//vendor/qcom/desktop/x2/opensource/display-core/snapalloc:vendor.qti.hardware.display.snapalloc-impl",
                     "android.hardware.graphics.allocator-V2-ndk",
                     "android.hardware.graphics.mapper@4.0",
                 ],

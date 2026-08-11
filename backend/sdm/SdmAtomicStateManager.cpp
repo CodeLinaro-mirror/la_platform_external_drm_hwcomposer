@@ -206,13 +206,27 @@ std::optional<AtomicCommitResult> SdmAtomicStateManager::ExecuteAtomicCommit(
     if (sdm_config_idx.has_value()) {
       ALOGI("Setting active SDM config %u for mode %s", *sdm_config_idx,
             args.display_mode->GetName().c_str());
-      auto display_error = draw_cycle_intf_
-                               ->SetActiveConfigIndex(sdm_display_id_,
-                                                      *sdm_config_idx);
-      if (display_error != sdm::kErrorNone) {
-        ALOGE("SetActiveConfigIndex failed: %s",
-              ErrorToString(display_error).c_str());
-        return std::nullopt;
+      sdm::DisplayError display_error = sdm::kErrorNone;
+      // TODO (b/544508262): Use SetActiveConfig for both seamless and
+      // non-seamless changes.
+      if (IsSeamlessConfigChange(*args.display_mode)) {
+        ALOGV("Executing seamless mode change using SetActiveConfigIndex");
+        display_error = draw_cycle_intf_->SetActiveConfigIndex(sdm_display_id_,
+                                                               *sdm_config_idx);
+        if (display_error != sdm::kErrorNone) {
+          ALOGE("SetActiveConfigIndex failed: %s",
+                ErrorToString(display_error).c_str());
+          return std::nullopt;
+        }
+      } else {
+        ALOGV("Executing non-seamless mode change using SetActiveConfig");
+        display_error = settings_intf_->SetActiveConfig(sdm_display_id_,
+                                                        *sdm_config_idx);
+        if (display_error != sdm::kErrorNone) {
+          ALOGE("SetActiveConfig failed: %s",
+                ErrorToString(display_error).c_str());
+          return std::nullopt;
+        }
       }
       active_sdm_config_id_ = *sdm_config_idx;
     } else {
