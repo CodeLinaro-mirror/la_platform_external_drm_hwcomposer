@@ -211,6 +211,13 @@ class HwcDisplay : public ICompositorDisplay {
   // Physical displays are either internal or external.
   auto GetDisplayType() const -> DisplayType;
 
+  CommitStatusOr<AtomicCommitResult> ExecuteAtomicCommit(
+      AtomicCommitArgs &a_args) const;
+
+  AtomicCommitArgs CreateModesetCommit(
+      const HwcDisplayConfig *config,
+      const std::optional<LayerData> &modeset_layer);
+
   // Enable or disable vsync callbacks.
   void SetVsyncCallbacksEnabled(bool enabled);
 
@@ -371,12 +378,6 @@ class HwcDisplay : public ICompositorDisplay {
 
   CommitStatus CommitStagedComposition(SharedFd &out_present_fence);
 
-  AtomicCommitArgs CreateModesetCommit(
-      const HwcDisplayConfig *config,
-      const std::optional<LayerData> &modeset_layer);
-
-  CommitStatusOr<AtomicCommitResult> ExecuteAtomicCommit(
-      AtomicCommitArgs &a_args) const;
 
   // Sleep the current thread until |present_time| is closest to the next
   // expected vsync time.
