@@ -16,6 +16,7 @@
 
 #include "properties.h"
 
+#include <optional>
 #include <string>
 
 #include "utils/ColorUtil.h"
@@ -243,7 +244,6 @@ auto Properties::ShortCircuitIgnoreCtm() -> bool {
 auto Properties::DropDrmMasterAfterInit() -> bool {
   return (property_get_bool("ro.vendor.hwc.drop_drm_master", 0) != 0);
 }
-
 auto Properties::ForceDisableMrr() -> bool {
   return (property_get_bool("ro.vendor.hwc.drm.force_disable_mrr", 0) != 0);
 }
