@@ -244,6 +244,7 @@ auto Properties::ShortCircuitIgnoreCtm() -> bool {
 auto Properties::DropDrmMasterAfterInit() -> bool {
   return (property_get_bool("ro.vendor.hwc.drop_drm_master", 0) != 0);
 }
+
 auto Properties::ForceDisableMrr() -> bool {
   return (property_get_bool("ro.vendor.hwc.drm.force_disable_mrr", 0) != 0);
 }
@@ -301,6 +302,12 @@ auto Properties::ScaleBrightnessRangeToMinBrightness() -> bool {
   return (property_get_bool("vendor.hwc.drm.scale_brightness_range_to_min_"
                             "brightness",
                             0) != 0);
+}
+
+auto Properties::FlatteningEnabled() -> bool {
+  // Default off, this needs tweaking/validation
+  constexpr int kDefault = 0;
+  return (property_get_bool("vendor.hwc.drm.flattening", kDefault) != 0);
 }
 
 }  // namespace android::drm_hwcomposer
