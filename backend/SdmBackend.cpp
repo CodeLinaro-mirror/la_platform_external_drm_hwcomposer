@@ -117,7 +117,15 @@ std::unique_ptr<sdm::SDMSideBandCompositorCbIntf>
     SdmBackend::sideband_callbacks_;
 
 std::unique_ptr<SdmIdMapper> SdmBackend::id_mapper_;
+std::unique_ptr<SdmToConnectorMapper> SdmBackend::connector_mapper_;
 bool SdmBackend::initialized_ = false;
+
+void SdmBackend::SetRefreshCallbackForConnector(uint32_t connector_id,
+                                                RefreshCallback callback) {
+  if (connector_mapper_) {
+    connector_mapper_->SetRefreshCallback(connector_id, std::move(callback));
+  }
+}
 
 namespace {
 
@@ -212,11 +220,22 @@ SdmDisplayCapabilities::GetHdrTypesOverride() const {
 // unimplemented.
 class StubCallbackInterface : public sdm::SDMCompositorCbIntf {
  public:
-  StubCallbackInterface(SdmIdMapper* id_mapper) : id_mapper_(id_mapper) {
+  StubCallbackInterface(SdmIdMapper* id_mapper,
+                        SdmToConnectorMapper* connector_mapper)
+      : id_mapper_(id_mapper), connector_mapper_(connector_mapper) {
   }
   void OnHotplug(uint64_t in_display, bool in_connected) override {
-    ALOGV("*STUB* StubCallbackInterface::OnHotplug(%d, %d)", (int)in_display,
-          in_connected);
+    ALOGV("StubCallbackInterface::OnHotplug(%" PRIu64 ", connected=%d)",
+          in_display, in_connected);
+    if (in_connected) {
+      if (connector_mapper_) {
+        connector_mapper_->Register(in_display);
+      }
+    } else {
+      if (connector_mapper_) {
+        connector_mapper_->Unregister(in_display);
+      }
+    }
 
     // Only do this for external displays.
     constexpr uint64_t kPrimaryDisplayId = 0;
@@ -226,7 +245,10 @@ class StubCallbackInterface : public sdm::SDMCompositorCbIntf {
   }
 
   void OnRefresh(uint64_t in_display) override {
-    ALOGV("*STUB* StubCallbackInterface::OnRefresh");
+    ALOGV("StubCallbackInterface::OnRefresh(%" PRIu64 ")", in_display);
+    if (connector_mapper_) {
+      connector_mapper_->OnRefresh(in_display);
+    }
   }
 
   void OnVsync(uint64_t in_display, int64_t in_timestamp,
@@ -250,6 +272,7 @@ class StubCallbackInterface : public sdm::SDMCompositorCbIntf {
 
  private:
   SdmIdMapper* id_mapper_;
+  SdmToConnectorMapper* connector_mapper_;
 };
 
 // TODO: Remove this once the logspam has been addressed in SDM. These callbacks
@@ -577,8 +600,10 @@ bool SdmBackend::Init() {
   buffer_allocator_ = std::make_unique<sdm::HWCBufferAllocator>();
   socket_handler_ = std::make_unique<sdm::HWCSocketHandler>();
   debug_callback_ = std::make_unique<SdmDebugCallback>();
-  callback_interface_ = std::make_unique<StubCallbackInterface>(
-      id_mapper_.get());
+  connector_mapper_ = std::make_unique<SdmToConnectorMapper>(
+      display_caps_intf_.get());
+  callback_interface_ = std::make_unique<
+      StubCallbackInterface>(id_mapper_.get(), connector_mapper_.get());
   sideband_callbacks_ = std::make_unique<StubSideBandCompositorCallbacks>();
 
   // Initialize the interface with snapalloc.
