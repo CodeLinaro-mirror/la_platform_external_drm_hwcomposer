@@ -21,6 +21,7 @@
 #include <mutex>
 
 #include "backend/Backend.h"
+#include "backend/sdm/SdmHotplugHandler.h"
 #include "backend/sdm/SdmToConnectorMapper.h"
 #include "drm/DrmDisplayPipeline.h"
 
@@ -42,8 +43,6 @@ class SDMSideBandCompositorCbIntf;
 namespace android {
 namespace drm_hwcomposer {
 
-class SdmIdMapper;
-
 // SdmBackend interfaces with Qualcomm's SDM library to implement a
 // drm_hwcomposer Backend.
 class SdmBackend : public Backend {
@@ -58,8 +57,13 @@ class SdmBackend : public Backend {
   std::unique_ptr<AtomicCommitSink> CreateAtomicCommitSink() override;
   std::optional<std::string> Dump() override;
 
+  bool UseBackendHotplug() const override {
+    return true;
+  }
+
   void SetRefreshCallbackForConnector(uint32_t connector_id,
                                       RefreshCallback callback) override;
+  void SetHotplugHandler(HotplugHandler handler) override;
 
   bool Init();
 
@@ -85,8 +89,8 @@ class SdmBackend : public Backend {
   static std::unique_ptr<sdm::SDMCompositorCbIntf> callback_interface_;
   static std::unique_ptr<sdm::SDMSideBandCompositorCbIntf> sideband_callbacks_;
 
-  static std::unique_ptr<SdmIdMapper> id_mapper_;
   static std::unique_ptr<SdmToConnectorMapper> connector_mapper_;
+  static SdmHotplugHandler hotplug_handler_;
   static bool initialized_;
 };
 

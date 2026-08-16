@@ -35,10 +35,10 @@ SdmToConnectorMapper::SdmToConnectorMapper(sdm::SDMDisplayCapsIntf* caps_intf)
     : caps_intf_(caps_intf) {
 }
 
-void SdmToConnectorMapper::Register(SdmDisplayId sdm_id) {
+std::optional<uint32_t> SdmToConnectorMapper::Register(SdmDisplayId sdm_id) {
   if (caps_intf_ == nullptr) {
     ALOGE("SdmToConnectorMapper::Register: caps_intf_ is null");
-    return;
+    return std::nullopt;
   }
 
   int32_t disp_hw_id = -1;
@@ -46,13 +46,13 @@ void SdmToConnectorMapper::Register(SdmDisplayId sdm_id) {
   if (error != sdm::kErrorNone) {
     ALOGE("GetDisplayHwId failed for sdm display %" PRIu64 ": %s", sdm_id,
           ErrorToString(error).c_str());
-    return;
+    return std::nullopt;
   }
 
   if (disp_hw_id < 0) {
     ALOGE("GetDisplayHwId returned negative hw_id %d for sdm display %" PRIu64,
           disp_hw_id, sdm_id);
-    return;
+    return std::nullopt;
   }
 
   // In Qualcomm SDM, the display hardware ID encodes the DRM connector ID
@@ -61,7 +61,7 @@ void SdmToConnectorMapper::Register(SdmDisplayId sdm_id) {
   if (connector_id == 0) {
     ALOGE("Invalid connector id 0 for sdm display %" PRIu64 " (hw_id=%d)",
           sdm_id, disp_hw_id);
-    return;
+    return std::nullopt;
   }
 
   std::scoped_lock lock(mutex_);
@@ -71,14 +71,14 @@ void SdmToConnectorMapper::Register(SdmDisplayId sdm_id) {
       ALOGW("SdmToConnectorMapper::Register: sdm display %" PRIu64
             " already mapped to connector %u",
             sdm_id, connector_id);
-      return;
+      return connector_id;
     }
     ALOGE("SdmToConnectorMapper::Register: sdm display %" PRIu64
           " re-mapped to different connector %u (was %u), clearing callback",
           sdm_id, connector_id, entry->connector_id);
     entry->connector_id = connector_id;
     entry->refresh_callback = nullptr;
-    return;
+    return connector_id;
   }
 
   mappings_.push_back(DisplayMapping{
@@ -89,6 +89,7 @@ void SdmToConnectorMapper::Register(SdmDisplayId sdm_id) {
   ALOGI("SdmToConnectorMapper::Register: mapped sdm display %" PRIu64
         " to connector %u",
         sdm_id, connector_id);
+  return connector_id;
 }
 
 void SdmToConnectorMapper::Unregister(SdmDisplayId sdm_id) {
@@ -148,6 +149,16 @@ SdmToConnectorMapper::GetSdmIdForConnector(uint32_t connector_id) const {
   const auto* entry = FindByConnectorIdLocked(connector_id);
   if (entry != nullptr) {
     return entry->sdm_id;
+  }
+  return std::nullopt;
+}
+
+std::optional<uint32_t> SdmToConnectorMapper::GetConnectorIdForSdm(
+    SdmDisplayId sdm_id) const {
+  std::scoped_lock lock(mutex_);
+  const auto* entry = FindBySdmIdLocked(sdm_id);
+  if (entry != nullptr) {
+    return entry->connector_id;
   }
   return std::nullopt;
 }

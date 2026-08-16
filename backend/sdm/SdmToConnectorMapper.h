@@ -38,8 +38,9 @@ class SdmToConnectorMapper {
   explicit SdmToConnectorMapper(sdm::SDMDisplayCapsIntf* caps_intf);
 
   // Registers an SDM display ID, resolves its DRM connector ID via SDM display
-  // capabilities, and tracks the mapping.
-  void Register(SdmDisplayId sdm_id);
+  // capabilities, and tracks the mapping. Returns the resolved DRM connector ID
+  // if successful.
+  std::optional<uint32_t> Register(SdmDisplayId sdm_id);
 
   // Unregisters an SDM display ID upon disconnect.
   void Unregister(SdmDisplayId sdm_id);
@@ -53,6 +54,9 @@ class SdmToConnectorMapper {
 
   // Returns the SDM display ID mapped to the given DRM connector ID, if any.
   std::optional<SdmDisplayId> GetSdmIdForConnector(uint32_t connector_id) const;
+
+  // Returns the DRM connector ID mapped to the given SDM display ID, if any.
+  std::optional<uint32_t> GetConnectorIdForSdm(SdmDisplayId sdm_id) const;
 
  private:
   struct DisplayMapping {
