@@ -159,6 +159,7 @@ HwcDisplayConfigsGenerator::GenerateDisplayConfigs(
         continue;
       }
     }
+
     modes.push_back(mode);
   }
 
