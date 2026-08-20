@@ -19,6 +19,7 @@
 #include "backend/sdm/SdmAtomicStateManager.h"
 
 #include <cmath>
+#include <limits>
 #include <optional>
 
 #include "backend/sdm/SnapAllocHandle.h"
@@ -147,35 +148,42 @@ std::optional<uint32_t> SdmAtomicStateManager::GetSdmConfigId(
     const DrmMode& mode) const {
   uint32_t drm_width = mode.GetRawMode().hdisplay;
   uint32_t drm_height = mode.GetRawMode().vdisplay;
+  // In Qualcomm SDM (HWDeviceDRM::PopulateDisplayAttributes in
+  // sdm/libs/dal/hw_device_drm.cpp), SDM populates
+  // DisplayConfigVariableInfo::fps directly from the integer mode.vrefresh, and
+  // derives vsync_period_ns as UINT32(1000000000L / fps).
+  //
+  // Because SDM stores the refresh rate as an integer, fractional/NTSC refresh
+  // rate modes (e.g. 59.94/59.95 Hz -> 60 Hz) lose fractional precision on the
+  // SDM side. This causes fixed microsecond vsync period tolerance checks to
+  // fail for valid fractional modes (like 2560x1440@59.95Hz).
+  //
+  // Match on width, height, and integral refresh rate (mode.vrefresh or
+  // round(GetVRefresh())), and if multiple configs match, pick the one with the
+  // closest vsync period.
+  uint32_t drm_fps = mode.GetRawMode().vrefresh != 0
+                         ? mode.GetRawMode().vrefresh
+                         : static_cast<uint32_t>(
+                               std::lround(mode.GetVRefresh()));
   int64_t drm_vsync = mode.GetVSyncPeriodNs();
 
-  // 10 microseconds tolerance for vsync period
-  const int64_t kVsyncToleranceNs = 10000;
-
-  std::optional<uint32_t> matched_config_idx;
-  int match_count = 0;
+  std::optional<uint32_t> best_config_idx;
+  int64_t min_vsync_diff = std::numeric_limits<int64_t>::max();
 
   for (const auto& [config_idx, sdm_config] : sdm_configs_) {
-    uint32_t sdm_width = sdm_config.x_pixels;
-    uint32_t sdm_height = sdm_config.y_pixels;
-    int64_t sdm_vsync = sdm_config.vsync_period_ns;
-
-    if (drm_width == sdm_width && drm_height == sdm_height &&
-        std::abs(drm_vsync - sdm_vsync) < kVsyncToleranceNs) {
-      if (!matched_config_idx.has_value()) {
-        matched_config_idx = config_idx;
+    if (drm_width == sdm_config.x_pixels &&
+        drm_height == sdm_config.y_pixels &&
+        drm_fps == sdm_config.fps) {
+      int64_t diff = std::abs(
+          drm_vsync - static_cast<int64_t>(sdm_config.vsync_period_ns));
+      if (diff < min_vsync_diff) {
+        min_vsync_diff = diff;
+        best_config_idx = config_idx;
       }
-      match_count++;
     }
   }
 
-  if (match_count > 1) {
-    ALOGW("Multiple SDM configs match DRM mode %s (vsync %" PRId64
-          "ns). Using first match %u.",
-          mode.GetName().c_str(), drm_vsync, *matched_config_idx);
-  }
-
-  return matched_config_idx;
+  return best_config_idx;
 }
 
 std::vector<DrmMode> SdmAtomicStateManager::FilterModes(
