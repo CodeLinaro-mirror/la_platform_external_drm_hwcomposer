@@ -850,6 +850,20 @@ void HwcDisplay::InitHdrSupported() {
     return;
   }
 
+  if (!GetPipe().connector || !GetPipe().connector->Get()) {
+    has_hdr_support_ = false;
+    return;
+  }
+
+  const bool hdr_sysprop_enabled = GetPipe().connector->Get()->IsExternal()
+                                       ? hwc_->GetResMan().ExternalHdrEnabled()
+                                       : hwc_->GetResMan()
+                                             .PersistentHdrEnabled();
+  if (!hdr_sysprop_enabled) {
+    has_hdr_support_ = false;
+    return;
+  }
+
   if (pipeline_->capabilities) {
     auto override_types = pipeline_->capabilities->GetHdrTypesOverride();
     if (override_types.has_value()) {
@@ -866,19 +880,8 @@ void HwcDisplay::InitHdrSupported() {
   std::vector<ui::Hdr> hdr_types;
   GetEdid()->GetSupportedHdrTypes(hdr_types);
 
-  if (!GetPipe().connector || !GetPipe().connector->Get()) {
-    has_hdr_support_ = false;
-    return;
-  }
-
-  const bool hdr_sysprop_enabled = GetPipe().connector->Get()->IsExternal()
-                                       ? hwc_->GetResMan().ExternalHdrEnabled()
-                                       : hwc_->GetResMan()
-                                             .PersistentHdrEnabled();
-
   // TODO check for HDR types
   has_hdr_support_ = use_color_pipeline_ && crtc_gamma && has_wcg_support_ &&
-                     hdr_sysprop_enabled &&
                      GetPipe()
                          .connector->Get()
                          ->GetHdrOutputMetadataProperty() &&
