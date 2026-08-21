@@ -21,6 +21,7 @@
 #include <cutils/trace.h>
 #include <drm/drm_mode.h>
 #include <linux/time.h>
+#include <ui/ColorSpace.h>
 #include <ui/GraphicTypes.h>
 #include <utils/Trace.h>
 #include <xf86drmMode.h>
@@ -76,6 +77,7 @@
 #include "utils/SysfsBacklightController.h"
 #include "utils/fd.h"
 #include "utils/log.h"
+#include "utils/math.h"
 #include "utils/properties.h"
 
 namespace android::drm_hwcomposer {
@@ -88,20 +90,6 @@ namespace {
 constexpr auto kFlatteningTimeout = 1s;
 constexpr auto kHdcpRetryTimeout = 30s;
 // NOLINTEND(misc-include-cleaner)
-
-bool float_equals(float a, float b) {
-  const float epsilon = 0.001F;
-  return std::abs(a - b) < epsilon;
-}
-
-bool TransformHasOffsetValue(const float *matrix) {
-  for (int i = 12; i < 14; i++) {
-    if (!float_equals(matrix[i], 0.F)) {
-      return true;
-    }
-  }
-  return false;
-}
 
 // Client target buffer may be updated since the composition was validated,
 // so get the latest LayerData.
@@ -155,13 +143,12 @@ void HwcDisplay::SetColorTransformMatrix(
       color_transform_is_identity = std::equal(color_transform_matrix.begin(),
                                                color_transform_matrix.end(),
                                                kIdentityMatrix.begin(),
-                                               float_equals);
+                                               FloatEquals);
   if (color_transform_is_identity) {
     client_color_matrix_ = GetIdentityCtmPtr();
     client_ctm_has_offset_ = false;
   } else {
-    client_ctm_has_offset_ = TransformHasOffsetValue(
-        color_transform_matrix.data());
+    client_ctm_has_offset_ = ColorUtil::HasOffset(color_transform_matrix);
     client_color_matrix_ = std::make_shared<HalColorTransformMatrix>(
         ColorUtil::ToLinearCtm(color_transform_matrix, color_mode_));
   }
@@ -220,41 +207,47 @@ void HwcDisplay::SetOutputType(OutputType hdr_output_type) {
     hdr_metadata_ = std::make_shared<hdr_output_metadata>();
     min_bpc_ = 6;
     transfer_func_ = TransferFunction::kSrgb;
+    colorspace_ = forced_color_mode_
+                      ? ColorUtil::ToHwcColorspace(forced_color_mode_.value())
+                      : ColorUtil::ToHwcColorspace(color_mode_);
     return;
   }
 
   switch (hdr_output_type) {
     case OutputType::kHdr10: {
       SetHdrHeadroom();
-      SetHdrOutputMetadata(ColorGamut::BT2020(), TransferFunction::kPq);
+      SetHdrOutputMetadata(kBt2020Gamut, TransferFunction::kPq);
       min_bpc_ = 8;
+      colorspace_ = HwcColorspace::kBt2020;
       break;
     }
     case OutputType::kSystem: {
       std::vector<ui::Hdr> hdr_types;
       GetEdid()->GetSupportedHdrTypes(hdr_types);
       if (hdr_types.empty() && !forced_color_mode_) {
-        SetHdrOutputMetadata(ColorGamut::BT2020(), TransferFunction::kSrgb);
+        SetHdrOutputMetadata(kBt2020Gamut, TransferFunction::kSrgb);
         min_bpc_ = 6;
+        colorspace_ = HwcColorspace::kBt2020;
         break;
       }
 
       // TODO: pick appropriate HDR type
       SetHdrHeadroom();
       min_bpc_ = 8;
+      colorspace_ = HwcColorspace::kBt2020;
       auto type = (hdr_types.empty() && forced_color_mode_) ? ui::Hdr::HDR10
                                                             : hdr_types.front();
       switch (type) {
         case ui::Hdr::HDR10:
-          SetHdrOutputMetadata(ColorGamut::BT2020(), TransferFunction::kPq);
+          SetHdrOutputMetadata(kBt2020Gamut, TransferFunction::kPq);
           break;
         case ui::Hdr::HLG:
-          SetHdrOutputMetadata(ColorGamut::BT2020(), TransferFunction::kHlg);
+          SetHdrOutputMetadata(kBt2020Gamut, TransferFunction::kHlg);
           break;
         default:
           ALOGW("HDR type %d is not supported, using Display BT2020 instead.",
                 static_cast<int>(type));
-          SetHdrOutputMetadata(ColorGamut::BT2020(),
+          SetHdrOutputMetadata(kBt2020Gamut,
                                TransferFunction::kSmpte170M);
           break;
       }
@@ -265,6 +258,7 @@ void HwcDisplay::SetOutputType(OutputType hdr_output_type) {
       hdr_metadata_ = std::make_shared<hdr_output_metadata>();
       min_bpc_ = 6;
       transfer_func_ = TransferFunction::kSrgb;
+      colorspace_ = HwcColorspace::kDefault;
       break;
     case OutputType::kInvalid:
       [[fallthrough]];
@@ -273,6 +267,11 @@ void HwcDisplay::SetOutputType(OutputType hdr_output_type) {
       hdr_metadata_ = std::make_shared<hdr_output_metadata>();
       min_bpc_ = 6;
       transfer_func_ = TransferFunction::kUnknown;
+      colorspace_ = HwcColorspace::kDefault;
+  }
+
+  if (forced_color_mode_) {
+    colorspace_ = ColorUtil::ToHwcColorspace(forced_color_mode_.value());
   }
 }
 
@@ -1097,11 +1096,6 @@ auto HwcDisplay::GetRenderIntents(ColorMode /*color_mode*/) const
 void HwcDisplay::SetColorMode(ColorMode mode, ui::RenderIntent render_intent) {
   color_mode_ = mode;
 
-  // If force_color_mode is set, override the color modes.
-  colorspace_ = forced_color_mode_
-                    ? ColorUtil::ToHwcColorspace(forced_color_mode_.value())
-                    : ColorUtil::ToHwcColorspace(color_mode_);
-
   switch (render_intent) {
     case ui::RenderIntent::COLORIMETRIC:
     case ui::RenderIntent::TONE_MAP_COLORIMETRIC:
@@ -1428,15 +1422,14 @@ std::optional<AtomicCommitArgs> HwcDisplay::CreateFrameUpdateCommit(
                                  a_args.composition->plan.size() == 1;
   // When client CTM will be applied by the GPU, only apply render intent CTM
   // via DRM.
-  if (all_client_layers &&
+  if (all_client_layers && CtmByGpu() &&
       hwc_->GetResMan().GetCtmHandling() == CtmHandling::kDrmOrGpu) {
     a_args.color_matrix = render_intent_matrix_;
   }
 
   // Client CTM with offset cannot be processed by CTM prop. Only apply render
   // intent CTM which will never have offset.
-  if (client_ctm_has_offset_ &&
-      !(UseColorPipeline() || hwc_->GetResMan().ForceCtmHandlesOffset())) {
+  if (client_ctm_has_offset_ && !HasHardwareColorTransform()) {
     a_args.color_matrix = render_intent_matrix_;
   }
 
@@ -1620,11 +1613,20 @@ std::shared_ptr<BindingOwner<DrmPlane>> HwcDisplay::GetCursorPlane() const {
   return pipeline_->GetUsablePlanes().second;
 }
 
+bool HwcDisplay::HasHardwareColorTransform() const {
+  if (IsInHeadlessMode()) {
+    return false;
+  }
+  return UseColorPipeline() && GetPipe().crtc && GetPipe().crtc->Get() &&
+         GetPipe().crtc->Get()->GetCtmProperty() &&
+         GetPipe().crtc->Get()->GetCtmOffsetProperty();
+}
+
 bool HwcDisplay::CtmByGpu() const {
   if (client_color_matrix_ == GetIdentityCtmPtr())
     return false;
 
-  if (UseColorPipeline())
+  if (HasHardwareColorTransform())
     return false;
 
   if (GetPipe().crtc->Get()->GetCtmProperty() && !client_ctm_has_offset_)
@@ -1713,7 +1715,7 @@ static uint64_t ToU16ColorValue(float in) {
   return static_cast<uint64_t>(kPrimariesFixedPoint * in);
 }
 
-void HwcDisplay::SetHdrOutputMetadata(const ColorGamut &color_gamut,
+void HwcDisplay::SetHdrOutputMetadata(const android::ColorSpace &color_gamut,
                                       TransferFunction transfer_function) {
   hdr_metadata_ = std::make_shared<hdr_output_metadata>();
   hdr_metadata_->metadata_type = 0;
@@ -1824,6 +1826,10 @@ void HwcDisplay::SetConfigGroupsForActiveConfig() {
   const std::optional<LayerData> modeset_layer_data = GetModesetLayerData(
       active_config);
   for (auto &[_, config] : configs_.hwc_configs) {
+    if (config.output_type != active_config->output_type) {
+      continue;
+    }
+
     AtomicCommitArgs commit_args = CreateModesetCommit(&config,
                                                        modeset_layer_data);
     commit_args.seamless = true;
@@ -1996,10 +2002,8 @@ bool HwcDisplay::CursorPlaneNeedsColorPipeline(
 
   const HwcColorspace cursor_colorspace = cursor_layer.GetLayerData()
                                               .colorspace;
-  CscCache cursor_color_map;
   auto cursor_matrix = ColorUtil::GamutAdjustIfNeeded<
-      drm_color_ctm_3x4>(cursor_colorspace, colorspace_, color_matrix_,
-                         cursor_color_map);
+      drm_color_ctm_3x4>(cursor_colorspace, colorspace_, color_matrix_);
 
   if (!cursor_matrix) {
     return false;
@@ -2010,6 +2014,13 @@ bool HwcDisplay::CursorPlaneNeedsColorPipeline(
 
   return (memcmp(cursor_matrix->matrix, identity_3x4->matrix,
                  sizeof(identity_3x4->matrix)) != 0);
+}
+
+std::string HwcDisplay::Dump() const {
+  if (pipeline_ && pipeline_->atomic_state_manager) {
+    return pipeline_->atomic_state_manager->DumpState();
+  }
+  return {};
 }
 
 }  // namespace android::drm_hwcomposer

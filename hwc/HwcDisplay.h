@@ -69,7 +69,6 @@ struct CompositionStats;
 struct DrmDisplayPipeline;
 
 using EdidWrapperUnique = std::unique_ptr<EdidWrapper>;
-using ColorGamut = ::android::ColorSpace;
 
 class FrontendDisplayBase {
  public:
@@ -131,7 +130,7 @@ class HwcDisplay : public ICompositorDisplay {
 
   std::vector<const HwcLayer *> GetOrderLayersByZPos() const override;
 
-  std::string Dump();
+  std::string Dump() const;
 
   auto GetDisplayName() const -> std::string;
 
@@ -281,6 +280,8 @@ class HwcDisplay : public ICompositorDisplay {
     return use_color_pipeline_;
   };
 
+  bool HasHardwareColorTransform() const;
+
   const std::map<CompositionAttributes, CompositionStats> &comp_stats() const {
     return comp_stats_;
   }
@@ -397,7 +398,7 @@ class HwcDisplay : public ICompositorDisplay {
   bool Init();
 
   void SetHdrHeadroom();
-  void SetHdrOutputMetadata(const ColorGamut &color_gamut,
+  void SetHdrOutputMetadata(const android::ColorSpace &color_gamut,
                             TransferFunction transfer_function);
   void SetOutputType(OutputType hdr_output_type);
 
