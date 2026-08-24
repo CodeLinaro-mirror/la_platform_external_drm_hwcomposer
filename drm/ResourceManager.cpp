@@ -341,7 +341,7 @@ void ResourceManager::ProcessHotplugForConnector(DrmConnector *conn) {
     return;
   }
 
-  conn->UpdateModesAndProperties();
+  conn->UpdateModes();
   auto connected = conn->IsConnected();
   auto it = attached_pipelines_.find(conn);
   auto attached = (it != attached_pipelines_.end());
