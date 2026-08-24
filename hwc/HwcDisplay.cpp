@@ -47,7 +47,6 @@
 #include <utility>
 #include <vector>
 
-#include "backend/Backend.h"
 #include "backend/BackendDisplayCapabilities.h"
 #include "backend/BackendManager.h"
 #include "bufferinfo/BufferInfo.h"
@@ -665,21 +664,24 @@ bool HwcDisplay::IsDozeSupported() const {
   if (IsInHeadlessMode()) {
     return false;
   }
-  return GetPipe().device->GetBackend().SupportsDoze();
+  return BackendManager::GetInstance().IsDozeSupported(
+      GetPipe().device->GetName());
 }
 
 bool HwcDisplay::IsDozeSuspendSupported() const {
   if (IsInHeadlessMode()) {
     return false;
   }
-  return GetPipe().device->GetBackend().SupportsDozeSuspend();
+  return BackendManager::GetInstance().IsDozeSuspendSupported(
+      GetPipe().device->GetName());
 }
 
 bool HwcDisplay::IsSuspendSupported() const {
   if (IsInHeadlessMode()) {
     return false;
   }
-  return GetPipe().device->GetBackend().SupportsSuspend();
+  return BackendManager::GetInstance().IsSuspendSupported(
+      GetPipe().device->GetName());
 }
 
 HwcDisplay::Error HwcDisplay::SetPowerMode(PowerMode mode) {
@@ -764,9 +766,9 @@ void HwcDisplay::Deinit() {
   if (pipeline_ != nullptr) {
     if (pipeline_->connector && pipeline_->connector->Get()) {
       auto *connector = pipeline_->connector->Get();
-      connector->GetDev()
-          .GetBackend()
-          .SetRefreshCallbackForConnector(connector->GetId(), nullptr);
+      BackendManager::GetInstance()
+          .SetRefreshCallbackForConnector(connector->GetDev().GetName(),
+                                          connector->GetId(), nullptr);
     }
 
     AtomicCommitArgs a_args{};
@@ -910,11 +912,12 @@ bool HwcDisplay::Init() {
 
     if (pipeline_ && pipeline_->connector && pipeline_->connector->Get()) {
       auto *connector = pipeline_->connector->Get();
-      connector->GetDev()
-          .GetBackend()
-          .SetRefreshCallbackForConnector(connector->GetId(), [this]() {
-            hwc_->SendRefreshEventToClient(handle_);
-          });
+      BackendManager::GetInstance()
+          .SetRefreshCallbackForConnector(connector->GetDev().GetName(),
+                                          connector->GetId(), [this]() {
+                                            hwc_->SendRefreshEventToClient(
+                                                handle_);
+                                          });
     }
 
     if (IsHdcpPropertyPresent()) {

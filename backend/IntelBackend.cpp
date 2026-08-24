@@ -3,15 +3,13 @@
 #include <memory>
 #include <string>
 
-#include "backend/Backend.h"
-#include "backend/BackendManager.h"
 #include "backend/GenericBackend.h"
 #include "compositor/GenericLayerMapperCompositionPlanner.h"
 #include "compositor/IntelMappingValidator.h"
 
 namespace android::drm_hwcomposer {
 
-IntelBackend::IntelBackend(DrmDevice& drm_device) : GenericBackend(drm_device) {
+IntelBackend::IntelBackend(const std::string& name) : GenericBackend(name) {
 }
 
 std::unique_ptr<CompositionPlanner> IntelBackend::CreateCompositionPlanner() {
@@ -19,10 +17,10 @@ std::unique_ptr<CompositionPlanner> IntelBackend::CreateCompositionPlanner() {
       IntelValidateMapping);
 }
 
-// Register the backend for Intel DRM driver
+// Register the backend for Intel DRM drivers
 // NOLINTNEXTLINE(cert-err58-cpp)
-const BackendManager::RegisterBackend<IntelBackend> kRegisterXe("xe");
+static const IntelBackend kXeBackend("xe");
 // NOLINTNEXTLINE(cert-err58-cpp)
-const BackendManager::RegisterBackend<IntelBackend> kRegisterI915("i915");
+static const IntelBackend kI915Backend("i915");
 
 }  // namespace android::drm_hwcomposer
