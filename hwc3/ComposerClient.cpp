@@ -151,13 +151,17 @@ DisplayConfiguration HwcDisplayConfigToAidlConfiguration(
 
 }  // namespace
 
-ComposerClient::ComposerClient() {
+ComposerClient::ComposerClient(std::shared_ptr<DrmHwcThree> hwc)
+    : hwc_(std::move(hwc)) {
   DEBUG_FUNC();
 }
 
 void ComposerClient::Init() {
   DEBUG_FUNC();
-  hwc_ = std::make_unique<DrmHwcThree>();
+  if (hwc_ == nullptr) {
+    ALOGE("ComposerClient::Init: hwc_ is null");
+    return;
+  }
 
   auto composition_reporter = ::android::drm_hwcomposer::
       CompositionStatsAtomReporter::Create();
@@ -178,6 +182,9 @@ ComposerClient::~ComposerClient() {
       std::scoped_lock lock(hwc_->GetResMan().GetMainLock());
       hwc_->DeinitDisplays();
     }
+    // hwc_.reset() must be executed outside of GetMainLock(). ~DrmHwcThree()
+    // invokes ResourceManager::DeInit(), which acquires GetMainLock(); calling
+    // reset() under the lock would cause a self-deadlock.
     hwc_.reset();
   }
   ALOGD("removed composer client");
@@ -264,6 +271,13 @@ ndk::ScopedAStatus ComposerClient::executeCommands(
     const std::vector<DisplayCommand>& commands,
     std::vector<CommandResultPayload>* results) {
   DEBUG_FUNC();
+
+  if (commands.empty()) {
+    return ndk::ScopedAStatus::ok();
+  }
+
+  hwc_->WaitForCompletionAndStopBootAnimation();
+
   std::scoped_lock lock(hwc_->GetResMan().GetMainLock());
   CommandResultWriter cmd_result_writer(results);
   std::vector<DesiredConfig> desiredConfigs;
@@ -723,9 +737,20 @@ ndk::ScopedAStatus ComposerClient::getDisplayDecorationSupport(
 ndk::ScopedAStatus ComposerClient::registerCallback(
     const std::shared_ptr<IComposerCallback>& callback) {
   DEBUG_FUNC();
-  std::scoped_lock lock(hwc_->GetResMan().GetMainLock());
-  // This function is specified to be called exactly once.
-  hwc_->Init(callback);
+  {
+    std::scoped_lock lock(hwc_->GetResMan().GetMainLock());
+    // This function is specified to be called exactly once per client instance.
+    hwc_->SetCallback(callback);
+    // For the first client (SurfaceFlinger), ResourceManager was already
+    // initialized early in Composer::Composer(). For subsequent clients
+    // (e.g. VTS tests), initialize DRM resources on demand.
+    if (!hwc_->GetResMan().IsInitialized()) {
+      hwc_->GetResMan().Init();
+    }
+  }
+  // Flush queued hotplug events outside GetMainLock to prevent deadlock with
+  // synchronous callbacks into the client process.
+  hwc_->FlushHotplugEvents();
   return ndk::ScopedAStatus::ok();
 }
 
@@ -752,6 +777,8 @@ ndk::ScopedAStatus ComposerClient::setActiveConfigWithConstraints(
   if (constraints.seamlessRequired) {
     return ToBinderStatus(hwc3::Error::kSeamlessNotAllowed);
   }
+
+  hwc_->WaitForCompletionAndStopBootAnimation();
 
   std::scoped_lock lock(hwc_->GetResMan().GetMainLock());
   HwcDisplay* display = GetDisplay(display_handle);
@@ -1033,6 +1060,24 @@ ndk::ScopedAStatus ComposerClient::setPowerMode(int64_t display_handle,
       break;
     default:
       return ToBinderStatus(hwc3::Error::kBadParameter);
+  }
+
+  // HwcDisplay::SetPowerMode short-circuits when any non-OFF power mode is
+  // requested for an already-enabled display. Avoid blocking if no atomic
+  // commit is required.
+  bool commit_required = false;
+  if (hwc_mode == HwcDisplay::PowerMode::kOff) {
+    commit_required = true;
+  } else {
+    std::scoped_lock lock(hwc_->GetResMan().GetMainLock());
+    HwcDisplay* display = GetDisplay(display_handle);
+    if (display != nullptr && !display->GetDisplayEnabled()) {
+      commit_required = true;
+    }
+  }
+
+  if (commit_required) {
+    hwc_->WaitForCompletionAndStopBootAnimation();
   }
 
   {
