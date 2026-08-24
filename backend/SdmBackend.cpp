@@ -598,7 +598,7 @@ std::unique_ptr<DrmDisplayPipeline> SdmBackend::CreatePipeline(
   }
 
   // Update the connector properties.
-  connector.UpdateModes();
+  connector.UpdateModesAndProperties();
 
   // Find DRM resources associated with this pipeline.
   DrmEncoder* encoder = GetEncoderForConnector(connector);
