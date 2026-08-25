@@ -27,7 +27,6 @@
 #include <ctime>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -37,7 +36,6 @@
 
 #include "backend/BackendManager.h"
 #include "bufferinfo/BufferInfoGetter.h"
-#include "bufferinfo/BufferInfoMapperMetadata.h"
 #include "drm/DrmConnector.h"
 #include "drm/DrmDevice.h"
 #include "drm/DrmDisplayPipeline.h"
@@ -161,6 +159,10 @@ void ResourceManager::Init() {
     return;
   }
 
+  // Ensure that Backends have been initialized before the BackendManager is
+  // used.
+  BackendManager::GetInstance().InitializeBackends();
+
   color_pipeline_enabled_ = Properties::UseColorPipeline();
   force_ctm_handles_offset_ = Properties::ForceCtmHandlesOffset();
   force_color_mode_ = Properties::ForceColorMode();
@@ -194,7 +196,6 @@ void ResourceManager::Init() {
       }
     }
   }
-  ALOGE_IF(drms_.empty(), "No DRM devices available.");
 
   auto display_str = Properties::InternalDisplayNames();
   auto display_names = base::Tokenize(display_str, ",");
@@ -204,15 +205,11 @@ void ResourceManager::Init() {
   ctm_handling_ = Properties::GetCtmHandling();
 
   if (BufferInfoGetter::GetInstance() == nullptr) {
-    std::unique_ptr<BufferInfoGetter> buffer_info_getter;
-    if (!drms_.empty()) {
-      buffer_info_getter = drms_[0]->GetBackend().CreateBufferInfoGetter();
-    }
+    auto buffer_info_getter = BackendManager::GetInstance()
+                                  .CreateBufferInfoGetter();
     if (!buffer_info_getter) {
-      ALOGE(
-          "Failed to create BufferInfoGetter from backend, falling back to "
-          "BufferInfoMapperMetadata.");
-      buffer_info_getter = BufferInfoMapperMetadata::CreateInstance();
+      ALOGE("Failed to create BufferInfoGetter");
+      return;
     }
     BufferInfoGetter::Init(std::move(buffer_info_getter));
   }
@@ -223,7 +220,7 @@ void ResourceManager::Init() {
 
   bool use_backend_hotplug = false;
   for (auto &drm : drms_) {
-    if (drm->GetBackend().UseBackendHotplug()) {
+    if (BackendManager::GetInstance().UsingBackendHotplug(drm->GetName())) {
       use_backend_hotplug = true;
       break;
     }
@@ -271,7 +268,9 @@ void ResourceManager::Init() {
         }
         frontend_interface_->FlushHotplugEvents();
       };
-      drm->GetBackend().SetHotplugHandler(std::move(hotplug_handler));
+      BackendManager::GetInstance().SetHotplugHandler(drm->GetName(),
+                                                      std::move(
+                                                          hotplug_handler));
     }
     GetMainLock().lock();
   } else {
@@ -302,7 +301,7 @@ void ResourceManager::DeInit() {
   }
 
   for (auto &drm : drms_) {
-    drm->GetBackend().SetHotplugHandler(nullptr);
+    BackendManager::GetInstance().SetHotplugHandler(drm->GetName(), nullptr);
   }
 
   CancelDelayedEdidRecovery();
@@ -341,7 +340,7 @@ void ResourceManager::ProcessHotplugForConnector(DrmConnector *conn) {
     return;
   }
 
-  conn->UpdateModes();
+  conn->UpdateModesAndProperties();
   auto connected = conn->IsConnected();
   auto it = attached_pipelines_.find(conn);
   auto attached = (it != attached_pipelines_.end());
@@ -352,7 +351,8 @@ void ResourceManager::ProcessHotplugForConnector(DrmConnector *conn) {
 
     if (connected) {
       std::shared_ptr<DrmDisplayPipeline>
-          pipeline = conn->GetDev().GetBackend().CreatePipeline(*conn);
+          pipeline = BackendManager::GetInstance().CreatePipelineForConnector(
+              *conn);
       ALOGE_IF(pipeline == nullptr,
                "Failed to create pipeline for connector %s",
                conn->GetName().c_str());
@@ -453,21 +453,6 @@ auto ResourceManager::GetWritebackConnectorsCount() -> uint32_t {
   }
   return count;
 }
-
-std::optional<std::string> ResourceManager::DumpBackends() {
-  std::stringstream output;
-  for (auto &drm : drms_) {
-    auto dump = drm->GetBackend().Dump();
-    if (dump.has_value()) {
-      output << "\n<start " << drm->GetName() << ">\n";
-      output << dump.value();
-      output << "\n<end " << drm->GetName() << ">\n";
-    }
-  }
-  auto result = output.str();
-  return result.empty() ? std::nullopt : std::make_optional(result);
-}
-
 
 void ResourceManager::MaybeScheduleDelayedEdidRecovery() {
   // Check if any attached external DP connector matches a delayed-EDID quirk

@@ -18,7 +18,6 @@
 
 #include <memory>
 
-#include "backend/Backend.h"
 #include "backend/BackendManager.h"
 #include "bufferinfo/BufferInfoGetter.h"
 #include "compositor/CompositionPlanner.h"
@@ -37,7 +36,11 @@
 
 namespace android::drm_hwcomposer {
 
-GenericBackend::GenericBackend(DrmDevice& drm) : Backend(drm) {
+GenericBackend::GenericBackend() : GenericBackend("generic") {
+}
+
+GenericBackend::GenericBackend(const std::string& name)
+    : BackendManager::Backend(name) {
 }
 
 std::unique_ptr<DrmDisplayPipeline> GenericBackend::CreatePipeline(
@@ -78,7 +81,6 @@ std::unique_ptr<AtomicCommitSink> GenericBackend::CreateAtomicCommitSink() {
 }
 
 // NOLINTNEXTLINE(cert-err58-cpp)
-const BackendManager::RegisterBackend<GenericBackend> kRegisterGeneric(
-    "generic");
+GenericBackend GenericBackend::instance;
 
 }  // namespace android::drm_hwcomposer
