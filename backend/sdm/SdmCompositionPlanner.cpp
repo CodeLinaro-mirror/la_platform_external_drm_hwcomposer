@@ -22,6 +22,7 @@
 #include "backend/sdm/sdm_error.h"
 #include "compositor/LayerData.h"
 #include "compositor/LayerToPlaneJoiningPlan.h"
+#include "compositor/mapper/MapperUtils.h"
 #include "hwc/HwcDisplay.h"
 #include "utils/log.h"
 
@@ -374,7 +375,13 @@ void SdmCompositionPlanner::UpdateLayer(const HwcLayer* hwc_layer) {
   UpdateLayerSourceCrop(sdm_layer_id, layer_data);
   UpdateLayerTransform(sdm_layer_id, layer_data);
   UpdateZOrder(sdm_layer_id, hwc_layer->GetZOrder());
-  UpdateCompositionType(sdm_layer_id, hwc_layer->GetSfType());
+  UpdateCompositionType(sdm_layer_id,
+                        // b/542923690: SDM can't handle fully transparent layer
+                        // coming from layer caching and starts spamming logs.
+                        // Forcing client composition silences them. SDM would
+                        // client composite these layer cached layers anyways.
+                        IsLayerCached(*hwc_layer) ? CompositionType::kClient
+                                                  : hwc_layer->GetSfType());
   UpdateLayerDataspace(sdm_layer_id, layer_data);
   UpdateLayerBrightness(sdm_layer_id, layer_data);
 
