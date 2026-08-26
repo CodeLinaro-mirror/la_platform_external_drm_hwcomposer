@@ -101,6 +101,10 @@ class SdmDisplayCapabilities : public BackendDisplayCapabilities {
         sdm_display_id_(sdm_display_id) {
   }
 
+  std::optional<bool> GetHardwareColorTransformOverride() const override {
+    return true;
+  }
+
   std::optional<std::vector<ColorMode>> GetColorModeOverrides() const override {
     return state_manager_->GetColorModes();
   }
