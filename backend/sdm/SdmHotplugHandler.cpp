@@ -18,7 +18,10 @@
 
 #include "backend/sdm/SdmHotplugHandler.h"
 
+#include <chrono>
+#include <thread>
 #include <utility>
+
 #include "utils/log.h"
 
 namespace android::drm_hwcomposer {
@@ -91,6 +94,13 @@ void SdmHotplugHandler::DispatchLoop() {
     }
 
     if (current_handler) {
+      if (!next_event.connected) {
+        // Delay the hotplug disconnect for 100ms. This makes multi-display
+        // hotplug more reliable, by avoiding suspected issues in the Android
+        // Framework resulting in the disconnect event being dropped. Tested
+        // over multiple plug/unplug iterations.
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      }
       current_handler(next_event.connector_id, next_event.connected);
     }
   }
