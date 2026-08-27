@@ -68,7 +68,12 @@ void SdmBackend::SetRefreshCallbackForConnector(uint32_t connector_id,
 }
 
 void SdmBackend::SetHotplugHandler(HotplugHandler handler) {
+  bool enable = (handler != nullptr);
   hotplug_handler_.SetHotplugHandler(std::move(handler));
+  if (life_cycle_intf_) {
+    life_cycle_intf_->RegisterCompositorCallback(callback_interface_.get(),
+                                                 enable);
+  }
 }
 
 namespace {
@@ -572,7 +577,6 @@ bool SdmBackend::Init() {
           ErrorToString(display_error).c_str());
     return false;
   }
-  life_cycle_intf_->RegisterCompositorCallback(callback_interface_.get(), true);
   life_cycle_intf_->RegisterSideBandCallback(sideband_callbacks_.get(), true);
 
   ALOGI("Finished initializing SdmBackend");
