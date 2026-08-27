@@ -217,7 +217,7 @@ std::optional<AtomicCommitResult> SdmAtomicStateManager::ExecuteAtomicCommit(
       sdm::DisplayError display_error = sdm::kErrorNone;
       // TODO (b/544508262): Use SetActiveConfig for both seamless and
       // non-seamless changes.
-      if (IsSeamlessConfigChange(*args.display_mode)) {
+      if (args.seamless && IsSeamlessConfigChange(*args.display_mode)) {
         ALOGV("Executing seamless mode change using SetActiveConfigIndex");
         display_error = draw_cycle_intf_->SetActiveConfigIndex(sdm_display_id_,
                                                                *sdm_config_idx);
