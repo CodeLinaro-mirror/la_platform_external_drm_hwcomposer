@@ -231,6 +231,15 @@ void HwcDisplay::SetOutputType(OutputType hdr_output_type) {
         break;
       }
 
+      // TODO(b/553171429): Clean up sentinel once early boot animation is active.
+      if (boot_animation_state_ == BootAnimationState::kActive) {
+        hdr_headroom_ = {};
+        SetHdrOutputMetadata(kBt2020Gamut, TransferFunction::kSmpte170M);
+        min_bpc_ = 8;
+        colorspace_ = HwcColorspace::kBt2020;
+        break;
+      }
+
       // TODO: pick appropriate HDR type
       SetHdrHeadroom();
       min_bpc_ = 8;
@@ -376,6 +385,13 @@ auto HwcDisplay::ValidateStagedComposition() -> ValidateResult {
   for (auto &l : layers_) {
     l.second.SetPriorBufferScanOutFlag(l.second.GetValidatedType() !=
                                        CompositionType::kClient);
+  }
+
+  if (boot_animation_state_ == BootAnimationState::kCleanup) {
+    boot_animation_state_ = BootAnimationState::kInactive;
+    if (has_hdr_support_) {
+      SetOutputType(OutputType::kSystem);
+    }
   }
 
   // Notify the flattening controller of a new frame.
@@ -894,6 +910,8 @@ void HwcDisplay::InitHdrSupported() {
 }
 
 bool HwcDisplay::Init() {
+  boot_animation_state_ = BootAnimationState::kActive;
+
   if (!is_virtual_) {
     vsync_worker_ = VSyncWorker::CreateInstance(pipeline_);
     if (!vsync_worker_) {
@@ -1047,6 +1065,12 @@ auto HwcDisplay::CreateLayer(ILayerId new_layer_id) -> bool {
 }
 
 auto HwcDisplay::DestroyLayer(ILayerId layer_id) -> bool {
+  // TODO(b/553171429): Clean up sentinel once early boot animation is active.
+  // BootAnimation creates a single surface for its entire lifecycle and drops
+  // it on exit. Use the first layer destruction as the completion signal.
+  if (boot_animation_state_ == BootAnimationState::kActive) {
+    boot_animation_state_ = BootAnimationState::kCleanup;
+  }
   auto count = layers_.erase(layer_id);
   return count != 0;
 }
@@ -1161,16 +1185,18 @@ auto HwcDisplay::IsHdcpPropertyPresent() -> bool {
 }
 
 auto HwcDisplay::StartHdcp() -> bool {
-  /*
-   * Hdcp will be enabled on hotplug or client can request to start Hdcp
-   * With requests to start Hdcp, internal state is set to kDesired
-   * else the state stays as Undesired
-   * Since the HDCP Content and Content Protection prop are optional
-   * We need to make sure the connector has these properties else
-   * return a false to indicate that the request to start/stop
-   * HDCP cannot be completed.
-   */
   if (hdcpcon_ == nullptr) {
+    const int forced_level = Properties::ForceHdcpLevel();
+    if (forced_level == 0) {
+      ALOGI("HDCP requested to start (forced kType0)");
+      hwc_->SendHdcpLevelsChangedEventToClient(handle_, HdcpContentType::kType0);
+      return true;
+    }
+    if (forced_level == 1) {
+      ALOGI("HDCP requested to start (forced kType1)");
+      hwc_->SendHdcpLevelsChangedEventToClient(handle_, HdcpContentType::kType1);
+      return true;
+    }
     ALOGE(
         "HDCP requested, but HDCP properties not available on that "
         "display");
@@ -1623,6 +1649,13 @@ std::shared_ptr<BindingOwner<DrmPlane>> HwcDisplay::GetCursorPlane() const {
 bool HwcDisplay::HasHardwareColorTransform() const {
   if (IsInHeadlessMode()) {
     return false;
+  }
+  if (pipeline_ && pipeline_->capabilities) {
+    const auto ctm_override =
+        pipeline_->capabilities->GetHardwareColorTransformOverride();
+    if (ctm_override.has_value()) {
+      return *ctm_override;
+    }
   }
   return UseColorPipeline() && GetPipe().crtc && GetPipe().crtc->Get() &&
          GetPipe().crtc->Get()->GetCtmProperty() &&
